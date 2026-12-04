@@ -20,8 +20,26 @@ CAMPOS_EDITAVEIS = {
     "legenda", "titulo_arte", "imagem_path", "imagem_url", "avisos",
     "manus_task_id", "manus_task_url", "tentativas", "erro",
     "disparado_em", "gerado_em", "enviado_revisao_em", "postado_em",
-    "publicador",
+    "publicador", "imagens", "roteiro",
 }
+
+# Colunas que chegaram depois da primeira versão do schema. `inicializar`
+# acrescenta as que faltarem num banco antigo (ALTER TABLE), sem perder nada.
+COLUNAS_NOVAS = {
+    "origem": "TEXT NOT NULL DEFAULT 'noticia'",
+    "formato": "TEXT NOT NULL DEFAULT 'imagem'",
+    "agendado_para": "TEXT",
+    "gancho": "TEXT",
+    "pilar": "TEXT",
+    "fatos": "TEXT",
+    "imagens": "TEXT",
+    "roteiro": "TEXT",
+}
+
+# Campos que vêm do calendário editorial e podem ser corrigidos no YAML
+# enquanto o post ainda não foi para a Manus.
+CAMPOS_CALENDARIO = ("fonte_resumo", "titulo", "formato", "agendado_para",
+                     "gancho", "pilar", "fatos")
 
 
 class TransicaoInvalida(ValueError):
@@ -50,6 +68,18 @@ def inicio_do_dia() -> str:
     return meia_noite.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+def inicio_da_semana() -> str:
+    """Segunda-feira 00:00 desta semana no fuso da máquina, em UTC."""
+    hoje = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    segunda = hoje - timedelta(days=hoje.weekday())
+    return segunda.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def hoje_mais(dias: int) -> str:
+    """Data local (AAAA-MM-DD) daqui a `dias` dias."""
+    return (datetime.now().astimezone().date() + timedelta(days=dias)).isoformat()
+
+
 def conectar(caminho: Path | str | None = None) -> sqlite3.Connection:
     caminho = Path(caminho or CAMINHO_BANCO)
     caminho.parent.mkdir(parents=True, exist_ok=True)
@@ -63,6 +93,12 @@ def conectar(caminho: Path | str | None = None) -> sqlite3.Connection:
 
 def inicializar(con: sqlite3.Connection) -> None:
     con.executescript((RAIZ / "schema.sql").read_text(encoding="utf-8"))
+    existentes = {l["name"] for l in con.execute("PRAGMA table_info(posts)")}
+    for coluna, tipo in COLUNAS_NOVAS.items():
+        if coluna not in existentes:
+            con.execute(f"ALTER TABLE posts ADD COLUMN {coluna} {tipo}")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_posts_agenda "
+                "ON posts(origem, status, agendado_para)")
     con.commit()
 
 
@@ -89,6 +125,49 @@ def inserir(con, *, link: str, resumo: str, titulo: str | None = None,
         _evento(con, pid, None, Status.NOVA.value, "ingestão")
     con.commit()
     return cur.rowcount > 0
+
+
+def inserir_calendario(con, item: dict) -> str:
+    """Post do calendário editorial. O id é o hash de `calendario://<id>`,
+    então reimportar o YAML não duplica. Se o post ainda está `nova`, os
+    campos são atualizados com o que estiver no YAML (corrigir a data ou o
+    gancho funciona até a hora do disparo). Retorna novo / atualizado /
+    igual / travado (já foi para a Manus: o YAML não mexe mais)."""
+    link = f"calendario://{item['id']}"
+    pid = hash_url(link)
+    valores = {
+        "fonte_resumo": item["tema"].strip(),
+        "titulo": item["tema"].strip(),
+        "formato": item["formato"],
+        "agendado_para": item["data"],
+        "gancho": item["gancho"].strip(),
+        "pilar": item.get("pilar"),
+        "fatos": (item.get("fatos") or "").strip() or None,
+    }
+    atual = pegar(con, pid)
+    if atual is None:
+        con.execute(
+            f"""INSERT INTO posts (id, fonte_link, status, criado_em, origem,
+                    {", ".join(valores)})
+                VALUES (?,?,?,?, 'calendario', {", ".join("?" * len(valores))})""",
+            (pid, link, Status.NOVA.value, agora(), *valores.values()),
+        )
+        _evento(con, pid, None, Status.NOVA.value, f"calendário ({item['data']})")
+        con.commit()
+        return "novo"
+    if all(atual[c] == v for c, v in valores.items()):
+        return "igual"
+    if atual["status"] != Status.NOVA.value:
+        return "travado"
+    sets = ", ".join(f"{c}=?" for c in valores)
+    cur = con.execute(f"UPDATE posts SET {sets} WHERE id=? AND status=?",
+                      (*valores.values(), pid, Status.NOVA.value))
+    if cur.rowcount != 1:
+        con.rollback()
+        return "travado"
+    _evento(con, pid, Status.NOVA.value, Status.NOVA.value, "calendário atualizado")
+    con.commit()
+    return "atualizado"
 
 
 def mudar_status(con, post_id: str, de: Status, para: Status,
@@ -203,12 +282,42 @@ def listar(con, status: Status, limite: int = 50) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def disparados_desde(con, desde_iso: str) -> int:
-    linha = con.execute(
-        "SELECT COUNT(*) c FROM eventos WHERE para='gerando' AND criado_em >= ?",
-        (desde_iso,),
-    ).fetchone()
-    return linha["c"]
+def listar_calendario_vencido(con, ate_data: str, limite: int = 50) -> list[sqlite3.Row]:
+    """Posts do calendário em `nova` com data de postar até `ate_data`
+    (AAAA-MM-DD). Data mais próxima primeiro."""
+    return con.execute(
+        """SELECT * FROM posts WHERE origem='calendario' AND status=?
+             AND agendado_para <= ?
+           ORDER BY agendado_para ASC, criado_em ASC LIMIT ?""",
+        (Status.NOVA.value, ate_data, limite),
+    ).fetchall()
+
+
+def listar_noticias(con, status: Status, limite: int = 50) -> list[sqlite3.Row]:
+    """Como `listar`, mas só notícias: post do calendário espera a data dele."""
+    return con.execute(
+        """SELECT * FROM posts WHERE status=? AND origem='noticia'
+           ORDER BY COALESCE(nota, 0) DESC, criado_em ASC LIMIT ?""",
+        (Status(status).value, limite),
+    ).fetchall()
+
+
+def listar_agenda(con, limite: int = 100) -> list[sqlite3.Row]:
+    return con.execute(
+        """SELECT * FROM posts WHERE origem='calendario'
+           ORDER BY agendado_para ASC LIMIT ?""", (limite,)
+    ).fetchall()
+
+
+def disparados_desde(con, desde_iso: str, origem: str | None = None) -> int:
+    """Quantos disparos (-> gerando) desde `desde_iso`. Com `origem`, conta
+    só os posts daquela origem (o teto de notícias não conta o calendário)."""
+    sql = "SELECT COUNT(*) c FROM eventos e WHERE e.para='gerando' AND e.criado_em >= ?"
+    params = [desde_iso]
+    if origem:
+        sql += " AND EXISTS (SELECT 1 FROM posts p WHERE p.id=e.post_id AND p.origem=?)"
+        params.append(origem)
+    return con.execute(sql, params).fetchone()["c"]
 
 
 def estatisticas(con) -> dict:

@@ -19,6 +19,11 @@ Foi feito para rodar ao lado do
 coleta, tria e resume as notícias. Mas a entrada é genérica: qualquer fonte
 que produza **link + resumo** serve (arquivo JSONL ou um comando na mão).
 
+Além das notícias, o postador roda um **calendário editorial**
+(`config/calendario.yaml`): posts autorais com data, formato (imagem,
+carrossel ou Reels) e a primeira frase já definidos. Veja
+[Calendário editorial](#calendário-editorial).
+
 > **Fase atual:** revisão humana — nenhum post vai para o Instagram sem você.
 > **Fase futura:** publicação automática pela Graph API da Meta, plugada no
 > mesmo ponto do fluxo sem refazer o resto.
@@ -33,6 +38,7 @@ que produza **link + resumo** serve (arquivo JSONL ou um comando na mão).
 - [Primeiro post](#primeiro-post)
 - [Revisão no Telegram](#revisão-no-telegram)
 - [Fontes de notícias](#fontes-de-notícias)
+- [Calendário editorial](#calendário-editorial)
 - [Webhook da Manus (opcional, recomendado)](#webhook-da-manus-opcional-recomendado)
 - [Rodando como serviço](#rodando-como-serviço)
 - [Referência da CLI](#referência-da-cli)
@@ -223,6 +229,42 @@ python3 -m postador.cli ingerir --jsonl noticias.jsonl
 ```bash
 python3 -m postador.cli adicionar https://exemplo.com/noticia "Resumo da notícia." --titulo "Título"
 ```
+
+---
+
+## Calendário editorial
+
+Para posts autorais (do plano de marketing), em vez de notícias. Cada item
+de `config/calendario.yaml` tem `id`, `data` (dia de postar), `formato`
+(`imagem`, `carrossel` ou `reels`), `pilar`, `tema`, `gancho` (a primeira
+frase exata da legenda) e `fatos` (o que a Manus pode afirmar — ela é
+proibida de inventar). Para editar sem conflitar no `git pull`, copie para
+`config/calendario.local.yaml`.
+
+```bash
+python3 -m postador.cli importar-calendario   # YAML -> fila (o `ciclo` também faz)
+python3 -m postador.cli agenda                # cada post, data e status
+```
+
+- **Quando sai:** o post vai para a Manus `calendario.antecedencia_dias`
+  (padrão 2) antes da data, e chega no Telegram com "📅 Postar seg 07/12".
+  Data já passada aparece como "atrasado!".
+- **Prioridade:** o calendário não tem teto e não conta nos tetos de
+  notícia (`posts_por_dia`, `noticias_por_semana`). As notícias preenchem
+  o que sobra.
+- **Carrossel:** a Manus gera de `plano.slides_min` a `plano.slides_max`
+  slides 1080×1350 (`slide-01.png`...); todos chegam num álbum do Telegram.
+- **Reels:** a Manus não grava vídeo. Ela entrega o roteiro em cenas (com
+  fala e texto na tela), a legenda e a capa; o roteiro chega numa mensagem
+  própria antes da legenda.
+- **Voz:** o bloco `plano` do `marca.yaml` (autor, público, tom, chamada
+  final, template visual) — diferente do tom das notícias.
+- **Corrigir antes de sair:** mude o YAML e importe de novo. Enquanto o
+  post está `nova`, data, gancho e fatos são atualizados; depois de ir
+  para a Manus, o YAML não mexe mais nele.
+- **Fato que só você sabe:** escreva `PREENCHA` nos `fatos`; o post não é
+  disparado até você completar (a `agenda` marca quais são).
+- Um aviso no Telegram aponta quando a legenda não começa pelo gancho.
 
 ---
 
@@ -428,10 +470,12 @@ Todos como `python3 -m postador.cli <comando>`, dentro da pasta do projeto.
 | `init` | cria o banco (`dados/postador.db`) |
 | `ingerir [--curador-db P] [--jsonl P] [--horas 48] [--nota-minima N]` | Módulo 1: fonte → fila |
 | `adicionar <link> "<resumo>" [--titulo T]` | põe uma notícia avulsa na fila |
-| `disparar [--limite N]` | Módulo 2: cria tarefas na Manus (`--limite` ignora o teto diário) |
+| `importar-calendario [--arquivo P]` | calendário editorial → fila |
+| `agenda` | posts do calendário por data, com status |
+| `disparar [--limite N]` | Módulo 2: cria tarefas na Manus (`--limite` ignora os tetos; calendário vencido primeiro) |
 | `recolher` | captura o que ficou pronto e entrega no Telegram |
 | `entregar` | reenvia ao Telegram o que foi capturado e não chegou |
-| `ciclo` | ingerir + recolher + disparar + entregar (o que o timer chama) |
+| `ciclo` | calendário + ingerir + recolher + disparar + entregar (o que o timer chama) |
 | `servir [--sem-webhook]` | serviço contínuo: webhook + bot + polling |
 | `webhook` / `bot` | só uma das partes, para depurar |
 | `checar-api` | confere Manus, Telegram e o banco do curador |
@@ -471,7 +515,8 @@ ficam vazias por enquanto.
 A voz da página. É daqui que sai o prompt enviado à Manus
 (`ver-prompt <id>` mostra o resultado). O `marca.yaml` é o padrão versionado;
 a sua versão vai no `marca.local.yaml`, que fica fora do git e, se existir,
-vale no lugar do padrão — `git pull` nunca conflita com ela.
+vale por cima do padrão, chave a chave (o que faltar nela vem do padrão) —
+`git pull` nunca conflita com ela.
 
 | Campo | Para quê |
 |---|---|
@@ -480,7 +525,10 @@ vale no lugar do padrão — `git pull` nunca conflita com ela.
 | `n_hashtags` | quantidade de hashtags (teto: 30) |
 | `descricao_template` | identidade visual descrita em texto: cores, fontes, assinatura |
 | `locale` | idioma da saída na Manus; vazio = padrão da conta |
-| `posts_por_dia` | teto de tarefas por dia, contado desde a meia-noite (disparos manuais também contam) — controla o gasto de crédito |
+| `posts_por_dia` | teto de notícias disparadas por dia, contado desde a meia-noite (disparos manuais também contam) — controla o gasto de crédito |
+| `noticias_por_semana` | teto de notícias por semana (desde segunda); apague para não ter |
+| `calendario.antecedencia_dias` | quantos dias antes da data o post do calendário vai para a Manus |
+| `plano.*` | voz dos posts do calendário: `autor`, `publico`, `tom`, `chamada_final`, `max_caracteres`, `n_hashtags`, `descricao_template`, `slides_min`/`slides_max`, `reels_segundos` |
 | `nota_minima` | nota mínima do curador para virar post |
 
 ---
@@ -492,6 +540,7 @@ vale no lugar do padrão — `git pull` nunca conflita com ela.
 ├── postador/
 │   ├── cli.py              # todos os comandos
 │   ├── ingestao.py         # Módulo 1
+│   ├── calendario.py       # Módulo 1b: calendário editorial (YAML -> fila)
 │   ├── orquestrador.py     # Módulo 2 + polling de segurança
 │   ├── webhook.py          # Módulo 3: servidor HTTP + verificação de assinatura
 │   ├── captura.py          # Módulo 3: baixa e normaliza imagem, confere legenda
@@ -507,6 +556,7 @@ vale no lugar do padrão — `git pull` nunca conflita com ela.
 │       ├── humano.py       # Fase 1: entrega para revisão
 │       └── graph_api.py    # Fase 2: stub com checklist
 ├── config/marca.yaml       # parâmetros do prompt (padrão; o seu vai em marca.local.yaml)
+├── config/calendario.yaml  # posts autorais com data, formato e gancho
 ├── eval/teste_fumaca.py    # teste do fluxo inteiro, offline
 ├── systemd/                # timer diário + serviço contínuo
 └── schema.sql              # tabelas da fila

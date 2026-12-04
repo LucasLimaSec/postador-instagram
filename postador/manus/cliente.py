@@ -143,6 +143,8 @@ class Resultado:
     legenda: str = ""
     titulo_arte: str = ""
     nome_imagem: str = ""
+    nomes_slides: list[str] = field(default_factory=list)
+    roteiro: str = ""
     anexos: list[Anexo] = field(default_factory=list)
     erro: str = ""
     estruturado_ok: bool = False
@@ -156,6 +158,19 @@ class Resultado:
                 if PurePosixPath(a.nome).name.lower() == alvo:
                     return a
         return imagens[-1] if imagens else None
+
+    def slides(self) -> list[Anexo]:
+        """Carrossel: os slides na ordem que a Manus informou. Se ela não
+        listou (ou os nomes não batem), cai em todas as imagens anexadas,
+        em ordem alfabética — slide-01, slide-02..."""
+        imagens = [a for a in self.anexos if a.e_imagem]
+        por_nome = {}
+        for a in imagens:
+            por_nome.setdefault(PurePosixPath(a.nome).name.lower(), a)
+        ordem = [por_nome.get(PurePosixPath(n).name.lower()) for n in self.nomes_slides]
+        if self.nomes_slides and all(ordem):
+            return ordem
+        return sorted(por_nome.values(), key=lambda a: PurePosixPath(a.nome).name.lower())
 
 
 def _nome_do_anexo(a: dict) -> str:
@@ -237,6 +252,9 @@ def _aplicar_estruturado(res: Resultado, estruturado: dict | None) -> None:
         res.legenda = (valor.get("legenda") or "").strip()
         res.titulo_arte = (valor.get("titulo_arte") or "").strip()
         res.nome_imagem = (valor.get("nome_arquivo_imagem") or "").strip()
+        res.nomes_slides = [str(n).strip() for n in valor.get("nomes_arquivos_slides") or []
+                            if str(n).strip()]
+        res.roteiro = (valor.get("roteiro") or "").strip()
     elif estruturado.get("error"):
         res.erro = f"structured output: {estruturado['error']}"[:500]
 

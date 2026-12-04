@@ -1,9 +1,11 @@
 """Módulo 4 — revisão humana no Telegram.
 
-Cada post chega em duas mensagens:
+Cada post chega em duas mensagens (três no Reels):
 
   1. a imagem (como documento, para não perder qualidade) com o contexto:
-     título original, link, nota do curador e avisos;
+     título original, link, nota do curador e avisos — ou, no post do
+     calendário, o dia de postar e o formato. Carrossel chega como álbum;
+  1b. Reels: o roteiro para gravar;
   2. a legenda, em texto puro — segurar e copiar cola exatamente o que vai
      para o Instagram — com os botões:  ✅ Postei · ✏️ Editar · 🗑 Descartar
 
@@ -17,7 +19,7 @@ O bot só obedece ao chat configurado em TELEGRAM_CHAT_ID.
 import json
 import os
 import threading
-from datetime import datetime
+from datetime import date, datetime
 from html import escape
 from pathlib import Path
 
@@ -104,27 +106,29 @@ def enviar_pacote(con, post) -> bool:
         print(f"  {post['id'][:8]} {post['imagem_path']}\n{post['legenda']}\n")
         return False
 
-    contexto = [f"<b>📝 Post para revisão</b> · <code>{post['id'][:8]}</code>"]
-    titulo = escape((post["titulo"] or post["fonte_link"])[:150])
-    contexto.append(f'<a href="{escape(post["fonte_link"], quote=True)}">{titulo}</a>')
-    if post["nota"] is not None:
-        contexto.append(f"nota do curador: {post['nota']}")
-    if post["avisos"]:
-        contexto.append("⚠️ " + escape(post["avisos"]).replace("\n", "\n⚠️ "))
-    contexto.append("Confira fatos (CVE, empresa, severidade) contra a fonte.")
-    legenda_tg = "\n".join(contexto)[:LIMITE_LEGENDA_TG]
+    legenda_tg = _contexto(post)[:LIMITE_LEGENDA_TG]
+    caminhos = _caminhos_imagens(post)
 
     try:
-        caminho = Path(post["imagem_path"])
-        with caminho.open("rb") as f:
-            if IMAGEM_COMO == "foto":
-                msg_img = _api("sendPhoto", chat_id=CHAT_ID, caption=legenda_tg,
-                               parse_mode="HTML", files={"photo": (caminho.name, f)})
-            else:
-                msg_img = _api("sendDocument", chat_id=CHAT_ID, caption=legenda_tg,
-                               parse_mode="HTML", files={"document": (caminho.name, f)},
-                               timeout_http=120)
-        fila.registrar_mensagem(con, CHAT_ID, msg_img["message_id"], post["id"], "imagem")
+        if len(caminhos) > 1:
+            _enviar_album(con, post["id"], caminhos, legenda_tg)
+        else:
+            caminho = caminhos[0]
+            with caminho.open("rb") as f:
+                if IMAGEM_COMO == "foto":
+                    msg_img = _api("sendPhoto", chat_id=CHAT_ID, caption=legenda_tg,
+                                   parse_mode="HTML", files={"photo": (caminho.name, f)})
+                else:
+                    msg_img = _api("sendDocument", chat_id=CHAT_ID, caption=legenda_tg,
+                                   parse_mode="HTML", files={"document": (caminho.name, f)},
+                                   timeout_http=120)
+            fila.registrar_mensagem(con, CHAT_ID, msg_img["message_id"], post["id"], "imagem")
+        if _campo(post, "roteiro"):
+            msg = _api("sendMessage", chat_id=CHAT_ID,
+                       text=("🎬 Roteiro do Reels (grave e poste com a legenda abaixo)\n\n"
+                             + post["roteiro"])[:LIMITE_TEXTO_TG],
+                       disable_web_page_preview=True)
+            fila.registrar_mensagem(con, CHAT_ID, msg["message_id"], post["id"], "roteiro")
         _enviar_legenda(con, post["id"], post["legenda"])
     except (ErroTelegram, OSError) as e:
         print(f"! post {post['id'][:8]}: envio para revisão falhou: {e}")
@@ -132,6 +136,87 @@ def enviar_pacote(con, post) -> bool:
 
     fila.atualizar(con, post["id"], enviado_revisao_em=fila.agora())
     return True
+
+
+DIAS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
+FORMATO_TG = {"imagem": "🖼 Imagem", "carrossel": "🗂 Carrossel", "reels": "🎬 Reels"}
+
+
+def _campo(post, nome: str):
+    """Lê uma coluna que pode não existir numa linha antiga/simulada."""
+    return post[nome] if nome in post.keys() else None
+
+
+def _contexto(post) -> str:
+    """Texto que vai junto da imagem: de onde o post veio e o que conferir."""
+    avisos = []
+    if post["avisos"]:
+        avisos.append("⚠️ " + escape(post["avisos"]).replace("\n", "\n⚠️ "))
+
+    if _campo(post, "origem") == "calendario":
+        data = _campo(post, "agendado_para") or ""
+        quando = data
+        try:
+            d = date.fromisoformat(data)
+            quando = f"{DIAS[d.weekday()]} {d.strftime('%d/%m')}"
+            if d < date.today():
+                quando += " (atrasado!)"
+        except ValueError:
+            pass
+        linhas = [f"<b>📅 Postar {quando}</b> · {FORMATO_TG.get(post['formato'], post['formato'])}"
+                  f" · <code>{post['id'][:8]}</code>",
+                  f"<b>{escape((post['titulo'] or '')[:150])}</b>"]
+        if _campo(post, "pilar"):
+            linhas.append(f"pilar: {escape(post['pilar'])}")
+        linhas += avisos
+        linhas.append("Confira se os fatos sobre você estão certos.")
+        return "\n".join(linhas)
+
+    linhas = [f"<b>📝 Post para revisão</b> · <code>{post['id'][:8]}</code>"]
+    titulo = escape((post["titulo"] or post["fonte_link"])[:150])
+    linhas.append(f'<a href="{escape(post["fonte_link"], quote=True)}">{titulo}</a>')
+    if post["nota"] is not None:
+        linhas.append(f"nota do curador: {post['nota']}")
+    linhas += avisos
+    linhas.append("Confira fatos (CVE, empresa, severidade) contra a fonte.")
+    return "\n".join(linhas)
+
+
+def _caminhos_imagens(post) -> list[Path]:
+    bruto = _campo(post, "imagens")
+    if bruto:
+        try:
+            caminhos = [Path(c) for c in json.loads(bruto)]
+            if caminhos:
+                return caminhos
+        except (json.JSONDecodeError, TypeError):
+            pass
+    return [Path(post["imagem_path"])]
+
+
+def _enviar_album(con, post_id: str, caminhos: list[Path], legenda_tg: str) -> None:
+    """Carrossel: todos os slides num álbum, na ordem. O contexto vai como
+    legenda do primeiro item (o Telegram mostra embaixo do álbum)."""
+    tipo = "photo" if IMAGEM_COMO == "foto" else "document"
+    media, arquivos = [], {}
+    abertos = []
+    try:
+        for i, caminho in enumerate(caminhos[:10]):
+            chave = f"slide{i}"
+            f = caminho.open("rb")
+            abertos.append(f)
+            arquivos[chave] = (caminho.name, f)
+            item = {"type": tipo, "media": f"attach://{chave}"}
+            if i == 0:
+                item.update(caption=legenda_tg, parse_mode="HTML")
+            media.append(item)
+        msgs = _api("sendMediaGroup", chat_id=CHAT_ID, media=json.dumps(media),
+                    files=arquivos, timeout_http=180)
+    finally:
+        for f in abertos:
+            f.close()
+    for m in msgs if isinstance(msgs, list) else []:
+        fila.registrar_mensagem(con, CHAT_ID, m["message_id"], post_id, "imagem")
 
 
 def _enviar_legenda(con, post_id: str, legenda: str) -> int:

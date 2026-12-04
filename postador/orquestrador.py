@@ -4,6 +4,7 @@ webhook é o caminho rápido, mas se ele não chegar — túnel caído, i3
 reiniciado — o polling captura antes de o sandbox da Manus sumir (48h).
 """
 
+from . import calendario
 from .captura import capturar
 from .fila import Status
 from .fila import cliente as fila
@@ -16,29 +17,44 @@ HORAS_TRAVADA = 12
 
 
 def disparar(con, marca: dict, *, limite: int | None = None) -> dict:
-    """Respeita `posts_por_dia` por dia de calendário (desde a meia-noite):
-    rodar o ciclo duas vezes no mesmo dia não gasta crédito em dobro, e o
-    que foi disparado ontem não come a cota de hoje. Disparos manuais e
-    novas tentativas também contam — todos gastam crédito.
+    """Duas filas, nesta ordem:
+
+    1. **Calendário** (`config/calendario.yaml`): todo post cuja data de
+       postar cai até hoje + `calendario.antecedencia_dias` sai, sem teto —
+       o calendário já é o plano de quantos posts por semana.
+    2. **Notícias** do curador: preenchem o que sobra, limitadas por
+       `posts_por_dia` (desde a meia-noite) e, se definido,
+       `noticias_por_semana` (desde segunda 00:00). Só disparos de notícia
+       contam nesses tetos. Assim as notícias não tomam o lugar do plano.
 
     `limite` é o disparo manual (`disparar --limite N`): dispara até N
-    mesmo com a cota do dia cheia."""
-    if limite is not None:
-        vagas = limite
-    else:
-        teto = marca.get("posts_por_dia", 3)
-        vagas = max(0, teto - fila.disparados_desde(con, fila.inicio_do_dia()))
-    if not vagas:
-        return {"disparados": 0, "motivo": "teto diário atingido"}
+    (calendário vencido primeiro) mesmo com os tetos cheios."""
+    antecedencia = int((marca.get("calendario") or {}).get("antecedencia_dias", 2))
+    do_calendario = []
+    for post in fila.listar_calendario_vencido(con, fila.hoje_mais(antecedencia)):
+        if calendario.pendente(post):
+            print(f"! post {post['id'][:8]} ({post['agendado_para']}): os fatos têm "
+                  f"{calendario.PENDENTE} — complete o calendário e rode importar-calendario")
+            continue
+        do_calendario.append(post)
 
-    disparados = falhas = 0
-    for post in fila.listar(con, Status.NOVA, limite=vagas):
-        texto = prompt.montar(marca, fonte_resumo=post["fonte_resumo"],
-                              fonte_link=post["fonte_link"])
+    if limite is not None:
+        candidatos = do_calendario[:limite]
+        candidatos += fila.listar_noticias(con, Status.NOVA, limite=max(0, limite - len(candidatos)))
+    else:
+        candidatos = do_calendario + fila.listar_noticias(con, Status.NOVA,
+                                                          limite=vagas_noticias(con, marca))
+    if not candidatos:
+        return {"disparados": 0, "motivo": "nada vencido no calendário e teto de notícias atingido"}
+
+    disparados = n_calendario = falhas = 0
+    for post in candidatos:
+        texto, schema = prompt.montar_post(marca, post)
+        rotulo = "[calendário]" if post["origem"] == "calendario" else "[post]"
         try:
             tarefa = manus.criar_tarefa(
-                texto, schema=prompt.SCHEMA_SAIDA,
-                titulo=f"[post] {post['titulo'] or post['fonte_link']}",
+                texto, schema=schema,
+                titulo=f"{rotulo} {post['titulo'] or post['fonte_link']}",
                 locale=marca.get("locale") or None,
             )
         except manus.ErroManus as e:
@@ -58,8 +74,19 @@ def disparar(con, marca: dict, *, limite: int | None = None) -> dict:
         )
         if ok:
             disparados += 1
+            n_calendario += post["origem"] == "calendario"
             print(f"  -> {post['id'][:8]} task {tarefa['task_id']}")
-    return {"disparados": disparados, "falhas": falhas}
+    return {"disparados": disparados, "calendario": n_calendario, "falhas": falhas}
+
+
+def vagas_noticias(con, marca: dict) -> int:
+    vagas = marca.get("posts_por_dia", 3) - fila.disparados_desde(
+        con, fila.inicio_do_dia(), origem="noticia")
+    por_semana = marca.get("noticias_por_semana")
+    if por_semana is not None:
+        vagas = min(vagas, int(por_semana) - fila.disparados_desde(
+            con, fila.inicio_da_semana(), origem="noticia"))
+    return max(0, vagas)
 
 
 def recolher(con, marca: dict, *, idade_min_minutos: int = 15) -> dict:

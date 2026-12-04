@@ -2,8 +2,8 @@
 dá para rodar qualquer uma na mão para depurar sem refazer as outras.
 
 Dois processos em produção:
-  ciclo   — timer diário (7h15, depois do digest do curador): ingere,
-            dispara a Manus, recolhe o que ficou pronto e entrega.
+  ciclo   — timer diário (7h15, depois do digest do curador): importa o
+            calendário, ingere, dispara a Manus, recolhe e entrega.
   servir  — serviço contínuo: webhook da Manus + bot do Telegram + polling
             de segurança a cada N minutos.
 """
@@ -13,7 +13,7 @@ import os
 import sys
 import threading
 
-from . import ingestao, orquestrador, publicador, revisao, webhook
+from . import calendario, ingestao, orquestrador, publicador, revisao, webhook
 from .fila import Status
 from .fila import cliente as fila
 from .manus import cliente as manus
@@ -64,6 +64,28 @@ def cmd_ingerir(args):
         sys.exit(1)
 
 
+def cmd_importar_calendario(args):
+    con = _con(args)
+    caminho = args.arquivo or calendario.caminho_padrao()
+    try:
+        print(f"{caminho}: {calendario.importar(con, caminho)}")
+    except (calendario.ErroCalendario, OSError) as e:
+        print(f"✗ calendário inválido:\n{e}")
+        sys.exit(1)
+
+
+def cmd_agenda(args):
+    """Os posts do calendário em ordem de data, com o status de cada um."""
+    con = _con(args)
+    posts = fila.listar_agenda(con)
+    if not posts:
+        print("calendário vazio — rode `importar-calendario`")
+    for p in posts:
+        alerta = f"  ← {calendario.PENDENTE} nos fatos" if calendario.pendente(p) else ""
+        print(f"{p['agendado_para']}  {p['id'][:8]}  {p['formato']:9s}  {p['status']:18s}  "
+              f"{(p['titulo'] or '')[:60]}{alerta}")
+
+
 def cmd_disparar(args):
     con = _con(args)
     print(orquestrador.disparar(con, prompt.carregar_marca(), limite=args.limite))
@@ -86,6 +108,13 @@ def cmd_ciclo(args):
     estiver fora, ainda assim entrega o que já estava pronto."""
     con = _con(args)
     marca = prompt.carregar_marca()
+
+    if calendario.caminho_padrao().is_file():
+        print("== calendário ==")
+        try:
+            print(calendario.importar(con))
+        except (calendario.ErroCalendario, OSError) as e:  # não derruba o ciclo
+            print(f"! calendário não importado: {e}")
 
     if CURADOR_DB:
         print("== ingestão ==")
@@ -249,7 +278,9 @@ def cmd_status(args):
 def cmd_listar(args):
     con = _con(args)
     for p in fila.listar(con, Status(args.status), limite=args.limite):
-        print(f"{p['id'][:8]}  nota={p['nota']}  {p['criado_em'][:16]}  "
+        quando = (f"postar={p['agendado_para']} {p['formato']}" if p["origem"] == "calendario"
+                  else f"nota={p['nota']}")
+        print(f"{p['id'][:8]}  {quando}  {p['criado_em'][:16]}  "
               f"{(p['titulo'] or p['fonte_link'])[:80]}")
 
 
@@ -267,8 +298,7 @@ def cmd_mostrar(args):
 def cmd_ver_prompt(args):
     con = _con(args)
     p = _post(con, args.id)
-    print(prompt.montar(prompt.carregar_marca(), fonte_resumo=p["fonte_resumo"],
-                        fonte_link=p["fonte_link"]))
+    print(prompt.montar_post(prompt.carregar_marca(), p)[0])
 
 
 def cmd_reprocessar(args):
@@ -295,7 +325,7 @@ def cmd_reabrir(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="postador",
-                                description="Notícias -> posts de Instagram (Manus + revisão)")
+                                description="Notícias e calendário -> posts de Instagram (Manus + revisão)")
     p.add_argument("--banco", default=None, help="caminho do SQLite")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -317,11 +347,17 @@ def main(argv=None):
     i.add_argument("--horas", type=int, default=48, help="janela de coleta no curador")
     i.add_argument("--nota-minima", type=int, default=None)
 
+    c = add("importar-calendario", cmd_importar_calendario,
+            "calendário editorial (config/calendario.yaml) -> fila")
+    c.add_argument("--arquivo", help="outro YAML de calendário")
+    add("agenda", cmd_agenda, "posts do calendário por data, com status")
+
     d = add("disparar", cmd_disparar, "Módulo 2: nova -> gerando (cria tarefas Manus)")
-    d.add_argument("--limite", type=int, default=None, help="ignora posts_por_dia")
+    d.add_argument("--limite", type=int, default=None,
+                   help="ignora os tetos de notícia (calendário vencido vai primeiro)")
     add("recolher", cmd_recolher, "Módulo 3 por polling: captura o que ficou pronto")
     add("entregar", cmd_entregar, "Módulo 4: manda pendentes para revisão")
-    add("ciclo", cmd_ciclo, "ingerir + recolher + disparar + entregar (timer diário)")
+    add("ciclo", cmd_ciclo, "calendário + ingerir + recolher + disparar + entregar (timer diário)")
 
     s = add("servir", cmd_servir, "webhook + bot + manutenção (serviço contínuo)")
     s.add_argument("--sem-webhook", action="store_true", help="só bot e polling")

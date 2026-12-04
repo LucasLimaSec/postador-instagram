@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Teste de fumaça: roda o fluxo inteiro com Manus e Telegram falsos.
 
-Valida ingestão do curador, dedup por hash, teto diário, máquina de
-estados, webhook de verdade (HTTP + assinatura RSA), polling, falha com
+Valida ingestão do curador, dedup por hash, teto diário, calendário
+editorial (carrossel, Reels, data de postar), máquina de estados, webhook de verdade (HTTP + assinatura RSA), polling, falha com
 retry, normalização da imagem e o bot de revisão — SEM chave e sem
 internet. Rode sempre que mexer no código:
 
@@ -93,6 +93,13 @@ class TelegramFalso:
         if metodo in ("sendMessage", "sendDocument", "sendPhoto"):
             self.proximo += 1
             return {"message_id": self.proximo}
+        if metodo == "sendMediaGroup":
+            itens = json.loads(params["media"])
+            msgs = []
+            for _ in itens:
+                self.proximo += 1
+                msgs.append({"message_id": self.proximo})
+            return msgs
         if metodo == "getMe":
             return {"username": "teste_bot"}
         return True
@@ -426,12 +433,176 @@ def main():
            "depois de 2 quedas o bot volta e responde /fila")
     checar(fila.kv_ler(con, "telegram_offset") == "78", "offset salvo no banco")
 
+    print("\n[10] calendário editorial")
+    calendario_e_carrossel(con, marca, tmp)
+
+    print("\n[11] banco antigo ganha as colunas novas")
+    antigo = sqlite3.connect(tmp / "antigo.db")
+    antigo.execute("CREATE TABLE posts (id TEXT PRIMARY KEY, fonte_link TEXT NOT NULL, "
+                   "fonte_resumo TEXT NOT NULL, titulo TEXT, nota INTEGER, status TEXT NOT NULL "
+                   "DEFAULT 'nova', legenda TEXT, titulo_arte TEXT, imagem_path TEXT, "
+                   "imagem_url TEXT, avisos TEXT, manus_task_id TEXT UNIQUE, manus_task_url TEXT, "
+                   "tentativas INTEGER NOT NULL DEFAULT 0, erro TEXT, criado_em TEXT NOT NULL, "
+                   "disparado_em TEXT, gerado_em TEXT, enviado_revisao_em TEXT, postado_em TEXT, "
+                   "publicador TEXT)")
+    antigo.execute("INSERT INTO posts (id, fonte_link, fonte_resumo, criado_em) "
+                   "VALUES ('velho', 'https://ex.test/v', 'r', '2026-01-01')")
+    antigo.commit()
+    antigo.close()
+    con_antigo = fila.conectar(tmp / "antigo.db")
+    fila.inicializar(con_antigo)
+    v = fila.pegar(con_antigo, "velho")
+    checar(v["origem"] == "noticia" and v["formato"] == "imagem",
+           "migração: post antigo vira notícia de imagem única, nada se perde")
+
     parar.set()
     print()
     if FALHAS:
         print(f"FALHOU: {len(FALHAS)} checagem(ns)")
         sys.exit(1)
     print("TUDO OK ✓")
+
+
+def calendario_e_carrossel(con, marca, tmp):
+    from postador import calendario
+
+    revisao._api = tg = TelegramFalso()
+    marca = {**marca, "posts_por_dia": 1, "noticias_por_semana": 1,
+             "calendario": {"antecedencia_dias": 2}}
+    padrao = prompt.carregar_marca(prompt.CAMINHO_MARCA)
+    checar("plano" in padrao and "calendario" in padrao, "marca.yaml traz os blocos plano e calendario")
+
+    real = calendario.carregar(calendario.CAMINHO)
+    checar(len(real) == 12 and {i["formato"] for i in real} == {"carrossel", "reels"},
+           f"config/calendario.yaml válido: 12 posts do plano ({len(real)})")
+
+    yml = tmp / "calendario.yaml"
+    def escrever(gancho_1="Esse código vale o seu WhatsApp.", fatos_3="Fato."):
+        yml.write_text(f"""posts:
+  - id: hoje-carrossel
+    data: {fila.hoje_mais(0)}
+    formato: carrossel
+    pilar: alerta
+    tema: Golpe do Pix falso
+    gancho: "{gancho_1}"
+  - id: depois-reels
+    data: {fila.hoje_mais(2)}
+    formato: reels
+    tema: Tour pelo homelab
+    gancho: "Este é o lugar onde eu invado computadores."
+  - id: longe
+    data: {fila.hoje_mais(10)}
+    formato: imagem
+    tema: Longe ainda
+    gancho: "Ainda não."
+  - id: pendente
+    data: {fila.hoje_mais(1)}
+    formato: carrossel
+    tema: CromoCard
+    gancho: "Meu TCC."
+    fatos: "{fatos_3}"
+""", encoding="utf-8")
+
+    escrever(fatos_3="PREENCHA: o que o app faz")
+    r = calendario.importar(con, yml)
+    checar(r["novo"] == 4, f"importa os 4 posts ({r})")
+    checar(calendario.importar(con, yml)["igual"] == 4, "reimportar não duplica")
+    escrever(gancho_1="Esse código de 6 dígitos vale o seu WhatsApp inteiro.",
+             fatos_3="PREENCHA: o que o app faz")
+    checar(calendario.importar(con, yml)["atualizado"] == 1, "mudar o gancho no YAML atualiza o post `nova`")
+    ruim = tmp / "ruim.yaml"
+    ruim.write_text("posts:\n  - id: x\n    data: 07/12\n    formato: video\n", encoding="utf-8")
+    try:
+        calendario.carregar(ruim)
+        checar(False, "YAML inválido é recusado com o motivo")
+    except calendario.ErroCalendario as e:
+        checar("AAAA-MM-DD" in str(e) and "formato" in str(e) and "gancho" in str(e),
+               "YAML inválido é recusado com o motivo")
+
+    id_car = fila.hash_url("calendario://hoje-carrossel")
+    id_reels = fila.hash_url("calendario://depois-reels")
+    id_longe = fila.hash_url("calendario://longe")
+    id_pend = fila.hash_url("calendario://pendente")
+    fila.inserir(con, link="https://ex.test/noticia-1", resumo="N1", nota=10)
+    fila.inserir(con, link="https://ex.test/noticia-2", resumo="N2", nota=10)
+    # zera a contagem de notícias desta semana deixada pelos testes de cima
+    con.execute("UPDATE eventos SET criado_em='2000-01-01' WHERE para='gerando'")
+    con.commit()
+
+    criadas = []
+    def criar_falso(texto, **kw):
+        criadas.append((texto, kw))
+        return {"task_id": f"cal{len(criadas)}", "task_url": f"https://manus.im/app/cal{len(criadas)}"}
+    manus.criar_tarefa = criar_falso
+    r = orquestrador.disparar(con, marca)
+    status = {pid: fila.pegar(con, pid)["status"] for pid in (id_car, id_reels, id_longe, id_pend)}
+    checar(status[id_car] == "gerando" and status[id_reels] == "gerando",
+           "calendário até hoje + antecedência é disparado")
+    checar(status[id_longe] == "nova", "post de daqui a 10 dias espera")
+    checar(status[id_pend] == "nova", "post com PREENCHA nos fatos não vai para a Manus")
+    checar(r["calendario"] == 2 and r["disparados"] == 3,
+           f"calendário não come o teto de notícias: 2 do calendário + 1 notícia ({r})")
+    r = orquestrador.disparar(con, marca)
+    checar(r["disparados"] == 0, "teto semanal de notícias segura a segunda notícia")
+    escrever(gancho_1="Outro gancho", fatos_3="PREENCHA")
+    checar(calendario.importar(con, yml)["travado"] == 1, "post já disparado não muda pelo YAML")
+
+    texto_car, kw_car = next((t, k) for t, k in criadas if "Golpe do Pix" in t)
+    checar(kw_car["schema"] is prompt.SCHEMA_SAIDA_PLANO, "calendário usa o schema com slides e roteiro")
+    checar('"Esse código de 6 dígitos vale o seu WhatsApp inteiro."' in texto_car
+           and "CARROSSEL" in texto_car and "slide-01" in texto_car,
+           "prompt do carrossel traz o gancho exato e pede os slides numerados")
+    checar("empresa real" in texto_car and "Nunca" in texto_car, "prompt proíbe citar empresa real")
+    texto_reels = next(t for t, _ in criadas if "homelab" in t)
+    checar("ROTEIRO" in texto_reels and "capa.png" in texto_reels, "prompt do Reels pede roteiro + capa")
+    s = prompt.SCHEMA_SAIDA_PLANO
+    checar(s["additionalProperties"] is False and set(s["required"]) == set(s["properties"]),
+           "schema do plano no formato exigido pela Manus")
+
+    # captura do carrossel: slides fora de ordem nos anexos, rascunho junto
+    for i in (1, 2, 3):
+        IMAGENS[f"https://cdn.test/slide-0{i}.png"] = png(1080, 1350)
+    IMAGENS["https://cdn.test/rascunho-cal.png"] = png(10, 10)
+    car = fila.pegar(con, id_car)
+    gancho = car["gancho"]
+    res = manus.Resultado(
+        "pronto", legenda=f"{gancho}\n\nTexto. #golpe", titulo_arte="Pix falso",
+        nome_imagem="slide-01.png",
+        nomes_slides=["slide-01.png", "slide-02.png", "slide-03.png"],
+        anexos=[manus.Anexo("slide-03.png", "https://cdn.test/slide-03.png"),
+                manus.Anexo("rascunho-cal.png", "https://cdn.test/rascunho-cal.png"),
+                manus.Anexo("slide-01.png", "https://cdn.test/slide-01.png"),
+                manus.Anexo("slide-02.png", "https://cdn.test/slide-02.png")])
+    checar(captura.capturar(con, car, res, marca), "carrossel capturado")
+    car = fila.pegar(con, id_car)
+    imgs = json.loads(car["imagens"])
+    checar(len(imgs) == 3 and imgs[0].endswith("-01.jpg") and imgs[2].endswith("-03.jpg"),
+           "3 slides salvos na ordem da Manus, sem o rascunho")
+    checar(not car["avisos"], f"legenda começando pelo gancho não gera aviso ({car['avisos']})")
+    checar(revisao.enviar_pacote(con, car), "pacote do carrossel entregue")
+    album = tg.ultimas("sendMediaGroup")
+    checar(album and len(json.loads(album[-1]["media"])) == 3, "Telegram recebe o álbum com os 3 slides")
+    legenda_album = json.loads(album[-1]["media"])[0]["caption"]
+    checar("📅 Postar" in legenda_album and "Carrossel" in legenda_album,
+           "contexto mostra o dia de postar e o formato")
+    checar(con.execute("SELECT COUNT(*) c FROM mensagens WHERE post_id=? AND tipo='imagem'",
+                       (id_car,)).fetchone()["c"] == 3, "cada slide registrado (responder edita)")
+
+    # Reels: capa + roteiro, e aviso se a legenda fugiu do gancho
+    IMAGENS["https://cdn.test/capa.png"] = png(1080, 1350)
+    reels = fila.pegar(con, id_reels)
+    res = manus.Resultado("pronto", legenda="Começo diferente. #homelab", titulo_arte="Meu lab",
+                          nome_imagem="capa.png", roteiro="Cena 1 (0-5s): ...",
+                          anexos=[manus.Anexo("capa.png", "https://cdn.test/capa.png")])
+    checar(captura.capturar(con, reels, res, marca), "Reels capturado")
+    reels = fila.pegar(con, id_reels)
+    checar(reels["roteiro"] == "Cena 1 (0-5s): ..." and len(json.loads(reels["imagens"])) == 1,
+           "roteiro e capa gravados")
+    checar("gancho" in (reels["avisos"] or ""), "aviso quando a legenda não começa pelo gancho")
+    revisao.enviar_pacote(con, reels)
+    textos = [m["text"] for m in tg.ultimas("sendMessage")]
+    checar(any(t.startswith("🎬 Roteiro") for t in textos), "roteiro chega no Telegram antes da legenda")
+    checar(textos[-1] == reels["legenda"], "legenda continua sendo a última mensagem (com botões)")
 
 
 def _vivo(porta) -> bool:

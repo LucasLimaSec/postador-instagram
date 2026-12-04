@@ -1,0 +1,149 @@
+# ============================================================
+# Calendário editorial do Instagram — 4 primeiras semanas do plano de
+# marketing (3 posts por semana: segunda, quarta e sexta).
+#
+#   python3 -m postador.cli importar-calendario   # YAML -> fila
+#   python3 -m postador.cli agenda                # o que sai e quando
+#
+# O `ciclo` diário também importa sozinho. Cada post vai para a Manus
+# `calendario.antecedencia_dias` antes da data (marca.yaml) e chega no
+# Telegram com "📅 Postar seg 07/12".
+#
+# Campos:
+#   id       único e fixo (não mude depois de importar: vira outro post)
+#   data     dia de postar, AAAA-MM-DD
+#   formato  imagem | carrossel | reels  (Reels: a Manus entrega roteiro + capa,
+#            você grava)
+#   pilar    alerta | bastidores | historia | oferta
+#   tema     do que o post fala
+#   gancho   primeira frase exata da legenda
+#   fatos    o que a Manus pode afirmar sobre você ou o assunto. Ela é
+#            proibida de inventar; post com "PREENCHA" nos fatos não é
+#            disparado até você completar.
+#
+# Quer mudar sem conflitar no git pull? Copie para
+# config/calendario.local.yaml (fora do git) e edite a cópia.
+#
+# Atenção: a semana 3 cai no Natal (sex 25/12) e a semana 4 no Ano-Novo
+# (sex 01/01). Se preferir, mude essas duas datas para a quinta.
+# ============================================================
+
+posts:
+  # ---------------------------------------------------------- semana 1
+  - id: s1-seg-quem-sou-eu
+    data: 2026-12-07
+    formato: carrossel
+    pilar: historia
+    tema: "Quem sou eu: engenheiro de software recém-formado, TCC com menção honrosa, foco em segurança"
+    gancho: "Me formei em Engenharia de Software e escolhi aprender a invadir sistemas. Calma, eu explico."
+    fatos: >-
+      Lucas Lima, formado em Engenharia de Software pela Unicesumar. TCC (o
+      app CromoCard) aprovado com menção honrosa e doado para a Codaqui.
+      Estuda segurança ofensiva (pentest) para proteger empresas: aprende
+      como o atacante pensa para fechar as portas antes. Treina só em
+      laboratórios e sistemas próprios.
+
+  - id: s1-qua-whatsapp-clonado
+    data: 2026-12-09
+    formato: reels
+    pilar: alerta
+    tema: "Como o golpe do WhatsApp clonado acontece em 30 segundos"
+    gancho: "Esse código de 6 dígitos vale o seu WhatsApp inteiro."
+    fatos: >-
+      O golpista pede o código de verificação por SMS fingindo ser de
+      entrega, pesquisa ou suporte; com ele registra o WhatsApp da vítima em
+      outro aparelho e pede dinheiro aos contatos. Proteção: nunca passar o
+      código e ativar a confirmação em duas etapas (PIN) do WhatsApp.
+
+  - id: s1-sex-mito-empresa-pequena
+    data: 2026-12-11
+    formato: carrossel
+    pilar: alerta
+    tema: "Mito: minha empresa é pequena demais para ser atacada"
+    gancho: "Pequenas empresas são o alvo favorito. O motivo é simples."
+
+  # ---------------------------------------------------------- semana 2
+  - id: s2-seg-senhas-vazadas
+    data: 2026-12-14
+    formato: carrossel
+    pilar: alerta
+    tema: "5 senhas que ainda aparecem em vazamentos e como criar uma forte"
+    gancho: "Se a sua senha está nesta lista, troque hoje."
+
+  - id: s2-qua-tour-homelab
+    data: 2026-12-16
+    formato: reels
+    pilar: bastidores
+    tema: "Tour pelo homelab: onde eu treino ataques sem prejudicar ninguém"
+    gancho: "Este é o lugar onde eu invado computadores. Todos meus."
+    fatos: >-
+      Homelab em casa com um mini-PC sempre ligado que roda automações
+      próprias (um curador de notícias de segurança e o bot que prepara
+      estes posts). Os ataques de treino são feitos só contra máquinas
+      próprias ou plataformas de treino legais.
+
+  - id: s2-sex-golpe-boleto-pix
+    data: 2026-12-18
+    formato: carrossel
+    pilar: alerta
+    tema: "Golpe do boleto e do Pix falso no financeiro da empresa"
+    gancho: "O fornecedor mandou uma conta nova para o Pix? Pare."
+
+  # ---------------------------------------------------------- semana 3
+  - id: s3-seg-pentest-vistoria
+    data: 2026-12-21
+    formato: carrossel
+    pilar: alerta
+    tema: "O que é um pentest, explicado como uma vistoria de casa"
+    gancho: "Pentest é pagar alguém para tentar entrar antes do ladrão."
+
+  - id: s3-qua-cromocard
+    data: 2026-12-23
+    formato: reels
+    pilar: historia
+    tema: "Mostrando o CromoCard e contando da doação para a Codaqui"
+    gancho: "Meu TCC não vai ficar na gaveta. Vai ensinar jovens a programar."
+    fatos: >-
+      CromoCard foi o TCC de Engenharia de Software na Unicesumar, aprovado
+      com menção honrosa, e foi doado para a Codaqui. PREENCHA: o que o
+      CromoCard faz, em uma frase, e o que é a Codaqui.
+
+  - id: s3-sex-checklist-7-itens
+    data: 2026-12-25
+    formato: carrossel
+    pilar: alerta
+    tema: "Checklist de 7 itens para proteger a empresa nesta semana"
+    gancho: "Salve este post e mostre para quem cuida da TI aí."
+
+  # ---------------------------------------------------------- semana 4
+  - id: s4-seg-lgpd
+    data: 2026-12-28
+    formato: carrossel
+    pilar: alerta
+    tema: "LGPD em linguagem simples: o que o pequeno empresário precisa saber"
+    gancho: "Planilha de clientes no e-mail pessoal é um problema. Eis o porquê."
+    fatos: >-
+      Não é consultoria jurídica: explique os conceitos básicos (dado
+      pessoal, consentimento, guardar só o necessário, cuidar do acesso) e
+      recomende procurar um advogado para casos específicos.
+
+  - id: s4-qua-ctf-60s
+    data: 2026-12-30
+    formato: reels
+    pilar: bastidores
+    tema: "Resolvendo um desafio de CTF em 60 segundos"
+    gancho: "Como eu achei a falha neste site de treino."
+    fatos: >-
+      O desafio é de uma plataforma de treino legal (CTF / laboratório),
+      nunca um site real. Deixe claro no vídeo que é ambiente de treino.
+
+  - id: s4-sex-convite-palestra
+    data: 2027-01-01
+    formato: carrossel
+    pilar: oferta
+    tema: "Convite: palestra de segurança para equipes de empresas"
+    gancho: "Sua equipe é o primeiro firewall da empresa. Vamos treiná-la?"
+    fatos: >-
+      Palestra sobre golpes digitais (WhatsApp, Pix, boleto falso, senhas)
+      para equipes de empresas, em linguagem simples. Contato pelo link da
+      bio ou por mensagem direta. Não cite preço no post.

@@ -201,8 +201,26 @@ Cada post chega em duas mensagens:
 A legenda é trocada e reenviada já corrigida, sem voltar à Manus — a IA acerta
 a maior parte, e os ajustes não custam crédito.
 
-Comandos no chat: `/fila` (contagem por status) e `/pendentes` (reenvia tudo
-que espera revisão). O bot só obedece ao chat de `TELEGRAM_CHAT_ID`.
+Comandos no chat (o bot só obedece ao chat de `TELEGRAM_CHAT_ID`):
+
+| Comando | O que faz |
+|---|---|
+| `/fila` | contagem por status |
+| `/pendentes` | reenvia tudo que espera revisão |
+| `/agenda` | próximos posts do calendário, com data e situação |
+| `/post formato \| tema \| gancho [\| data] [\| fatos: ...]` | cria um post do calendário na hora |
+
+```
+/post carrossel | Golpe do falso suporte | "Ninguém do banco pede para instalar app."
+/post reels | Meu setup de estudo | "Esse é o lugar onde eu estudo." | 20/12
+/post imagem | Dica de senha | "Senha forte não precisa ser difícil." | amanhã | fatos: use frases longas
+```
+
+Formato: `imagem`, `carrossel` ou `reels`. Data: `15/12`, `15/12/2026`,
+`hoje` ou `amanhã`. Sem data (ou com data dentro de
+`calendario.antecedencia_dias`), o post vai para a Manus na hora e chega
+para revisão como os outros; com data mais longe, espera igual aos do
+`calendario.yaml`. Esses posts não ficam no YAML, só na fila.
 
 ---
 

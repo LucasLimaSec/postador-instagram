@@ -20,7 +20,7 @@ n_hashtags: 8
 descricao_template: >-
   Fundo escuro (#0B0F14) com acento em verde terminal (#00FF88).
   Tipografia sans-serif bold para o título, fonte mono para detalhes técnicos.
-  Logo/assinatura "@sua_pagina" discreta no canto inferior direito.
+  Logo/assinatura "@LanaTech" discreta no canto inferior direito.
   Composição limpa, sem fotos de banco de imagem de "hacker de capuz".
 
 # Idioma da saída. Vazio = padrão da conta Manus. Ex.: "pt-BR".
@@ -66,7 +66,7 @@ plano:
     post e mandar para quem cuida da TI ou do financeiro da empresa
   max_caracteres: 1500
   n_hashtags: 6
-  # Troque @sua_pagina pelo seu @ e o azul pelo do seu currículo.
+  # Troque o azul (#2563EB) pelo do seu currículo, se for outro.
   descricao_template: >-
     Fundo escuro (#0B0F14) com acento em azul (#2563EB).
     Tipografia sans-serif bold para títulos, fonte mono só para detalhes técnicos.

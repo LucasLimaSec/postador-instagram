@@ -436,6 +436,9 @@ def main():
     print("\n[10] calendário editorial")
     calendario_e_carrossel(con, marca, tmp)
 
+    print("\n[10b] /post e /agenda no Telegram")
+    post_pelo_telegram(con, marca)
+
     print("\n[11] banco antigo ganha as colunas novas")
     antigo = sqlite3.connect(tmp / "antigo.db")
     antigo.execute("CREATE TABLE posts (id TEXT PRIMARY KEY, fonte_link TEXT NOT NULL, "
@@ -603,6 +606,66 @@ def calendario_e_carrossel(con, marca, tmp):
     textos = [m["text"] for m in tg.ultimas("sendMessage")]
     checar(any(t.startswith("🎬 Roteiro") for t in textos), "roteiro chega no Telegram antes da legenda")
     checar(textos[-1] == reels["legenda"], "legenda continua sendo a última mensagem (com botões)")
+
+
+def post_pelo_telegram(con, marca):
+    from datetime import date as _date
+    from postador import calendario
+
+    hoje = _date(2026, 12, 20)
+    item = calendario.de_comando(
+        '/post carrossel | Golpe do falso suporte | "Ninguém do banco pede app." | 05/01 | fatos: a | b',
+        hoje=hoje)
+    checar(item["formato"] == "carrossel" and item["gancho"] == "Ninguém do banco pede app.",
+           "/post lê formato, tema e gancho (sem aspas)")
+    checar(item["data"] == "2027-01-05", f"05/01 digitado em dezembro é o ano que vem ({item['data']})")
+    checar(item["fatos"] == "a | b", "fatos podem ter | dentro")
+    checar(calendario.de_comando("/post reels | t | g | amanhã", hoje=hoje)["data"] == "2026-12-21",
+           "data 'amanhã'")
+    checar(calendario.de_comando("/post imagem | t | g", hoje=hoje)["data"] == "2026-12-20",
+           "sem data = hoje")
+    for ruim in ("/post", "/post video | t | g", "/post carrossel | t", "/post imagem | t | g | 31/02"):
+        try:
+            calendario.de_comando(ruim, hoje=hoje)
+            checar(False, f"recusa {ruim!r}")
+        except calendario.ErroCalendario as e:
+            checar("Uso:" in str(e), f"recusa {ruim!r} com a ajuda")
+
+    tg = TelegramFalso()
+    revisao._api = tg
+    criadas = []
+
+    def criar_falso(texto, **kw):
+        criadas.append(texto)
+        return {"task_id": f"tg{len(criadas)}", "task_url": "u"}
+
+    manus.criar_tarefa = criar_falso
+    manus_configurado, manus.configurado = manus.configurado, lambda: True
+
+    def msg(texto, chat="42"):
+        revisao.processar_update(con, {"message": {"message_id": 7000, "chat": {"id": chat},
+                                                   "text": texto}}, marca)
+    try:
+        msg('/post carrossel | Golpe do falso suporte | "Ninguém do banco pede app."', chat="666")
+        checar(not criadas and not tg.chamadas, "/post de outro chat é ignorado")
+        msg('/post carrossel | Golpe do falso suporte | "Ninguém do banco pede app."')
+        checar(len(criadas) == 1 and '"Ninguém do banco pede app."' in criadas[0],
+               "/post sem data vai para a Manus na hora")
+        checar("Na Manus agora" in tg.ultimas("sendMessage")[-1]["text"], "bot confirma no chat")
+        checar(con.execute("SELECT COUNT(*) c FROM posts WHERE status='gerando' AND fonte_link "
+                           "LIKE 'calendario://tg-%'").fetchone()["c"] == 1, "post entra na fila como gerando")
+        longe = _date.fromordinal(_date.today().toordinal() + 20).strftime("%d/%m/%Y")
+        msg(f"/post reels | Tour | Este é o lugar. | {longe}")
+        checar(len(criadas) == 1 and "dias antes" in tg.ultimas("sendMessage")[-1]["text"],
+               "/post com data longe espera a antecedência")
+        msg("/post video | x | y")
+        checar("Uso:" in tg.ultimas("sendMessage")[-1]["text"], "/post errado responde com a ajuda")
+        msg("/agenda")
+        agenda = tg.ultimas("sendMessage")[-1]["text"]
+        checar(agenda.startswith("📅 Agenda") and "Tour" in agenda and "na Manus" in agenda,
+               "/agenda lista os próximos posts com a situação")
+    finally:
+        manus.configurado = manus_configurado
 
 
 def _vivo(porta) -> bool:

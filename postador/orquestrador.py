@@ -49,14 +49,8 @@ def disparar(con, marca: dict, *, limite: int | None = None) -> dict:
 
     disparados = n_calendario = falhas = 0
     for post in candidatos:
-        texto, schema = prompt.montar_post(marca, post)
-        rotulo = "[calendário]" if post["origem"] == "calendario" else "[post]"
         try:
-            tarefa = manus.criar_tarefa(
-                texto, schema=schema,
-                titulo=f"{rotulo} {post['titulo'] or post['fonte_link']}",
-                locale=marca.get("locale") or None,
-            )
+            ok = disparar_um(con, marca, post)
         except manus.ErroManus as e:
             # Nada foi criado na Manus: o post continua `nova`, sem gastar
             # tentativa, e o próximo ciclo tenta de novo.
@@ -65,18 +59,33 @@ def disparar(con, marca: dict, *, limite: int | None = None) -> dict:
             if "HTTP 4" in str(e):
                 break  # chave, plano ou crédito: os próximos vão falhar igual
             continue
-        ok = fila.mudar_status(
-            con, post["id"], Status.NOVA, Status.GERANDO,
-            f"task {tarefa['task_id']}",
-            manus_task_id=tarefa["task_id"],
-            manus_task_url=tarefa["task_url"],
-            disparado_em=fila.agora(),
-        )
         if ok:
             disparados += 1
             n_calendario += post["origem"] == "calendario"
-            print(f"  -> {post['id'][:8]} task {tarefa['task_id']}")
     return {"disparados": disparados, "calendario": n_calendario, "falhas": falhas}
+
+
+def disparar_um(con, marca: dict, post) -> bool:
+    """Cria a tarefa na Manus para um post `nova` e passa para `gerando`.
+    Usado pelo ciclo e pelo /post do Telegram. ErroManus sobe para quem
+    chamou (o post continua `nova`)."""
+    texto, schema = prompt.montar_post(marca, post)
+    rotulo = "[calendário]" if post["origem"] == "calendario" else "[post]"
+    tarefa = manus.criar_tarefa(
+        texto, schema=schema,
+        titulo=f"{rotulo} {post['titulo'] or post['fonte_link']}",
+        locale=marca.get("locale") or None,
+    )
+    ok = fila.mudar_status(
+        con, post["id"], Status.NOVA, Status.GERANDO,
+        f"task {tarefa['task_id']}",
+        manus_task_id=tarefa["task_id"],
+        manus_task_url=tarefa["task_url"],
+        disparado_em=fila.agora(),
+    )
+    if ok:
+        print(f"  -> {post['id'][:8]} task {tarefa['task_id']}")
+    return ok
 
 
 def vagas_noticias(con, marca: dict) -> int:

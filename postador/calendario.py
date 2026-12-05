@@ -11,7 +11,9 @@ post não foi para a Manus, mudar data, gancho ou fatos no YAML atualiza a
 fila; depois disso, o YAML não mexe mais nele.
 """
 
-from datetime import date
+import hashlib
+import re
+from datetime import date, datetime
 from pathlib import Path
 
 import yaml
@@ -77,3 +79,60 @@ def importar(con, caminho: str | Path | None = None) -> dict:
     for item in carregar(caminho):
         contagem[fila.inserir_calendario(con, item)] += 1
     return contagem
+
+
+# ------------------------------------------------- /post no Telegram
+
+USO_POST = (
+    "Uso: /post formato | tema | gancho [| data] [| fatos: ...]\n"
+    "formato: imagem, carrossel ou reels\n"
+    "data (opcional): 15/12, 15/12/2026, hoje ou amanhã — sem data, vai para a Manus agora\n"
+    'Ex.: /post carrossel | Golpe do falso suporte | "Ninguém do banco pede para instalar app."'
+)
+
+
+def _data(texto: str, hoje: date) -> str:
+    t = texto.strip().lower()
+    if t == "hoje":
+        return hoje.isoformat()
+    if t in ("amanhã", "amanha"):
+        return date.fromordinal(hoje.toordinal() + 1).isoformat()
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", t)
+    if m:
+        dia, mes, ano = int(m[1]), int(m[2]), m[3]
+        if ano:
+            d = date(int(ano) + (2000 if len(ano) == 2 else 0), mes, dia)
+        else:
+            d = date(hoje.year, mes, dia)
+            if d < hoje:  # 05/01 digitado em dezembro é o ano que vem
+                d = date(hoje.year + 1, mes, dia)
+        return d.isoformat()
+    return date.fromisoformat(t).isoformat()
+
+
+def de_comando(texto: str, hoje: date | None = None) -> dict:
+    """`/post formato | tema | gancho [| data] [| fatos: ...]` -> item no
+    mesmo formato do YAML. Sem data = hoje (vai para a Manus na hora).
+    Levanta ErroCalendario com a mensagem de uso se algo estiver errado."""
+    hoje = hoje or date.today()
+    corpo = re.sub(r"^/post(@\w+)?", "", texto.strip(), count=1).strip()
+    partes = [p.strip() for p in corpo.split("|")]
+    if len(partes) < 3 or not all(partes[:3]):
+        raise ErroCalendario(USO_POST)
+    formato, tema, gancho = partes[0].lower(), partes[1], partes[2].strip("\"'“”")
+    if formato not in FORMATOS:
+        raise ErroCalendario(f"formato {formato!r} não existe.\n\n{USO_POST}")
+
+    data, fatos, resto = hoje.isoformat(), None, partes[3:]
+    if resto and not resto[0].lower().startswith("fatos"):
+        try:
+            data = _data(resto.pop(0), hoje)
+        except ValueError:
+            raise ErroCalendario(f"data inválida.\n\n{USO_POST}") from None
+    if resto:
+        fatos = re.sub(r"^fatos\s*:\s*", "", " | ".join(resto), flags=re.I).strip() or None
+
+    carimbo = datetime.now().strftime("%Y%m%d-%H%M%S")
+    sufixo = hashlib.sha256(f"{tema}{gancho}".encode()).hexdigest()[:6]
+    return {"id": f"tg-{carimbo}-{sufixo}", "data": data, "formato": formato,
+            "pilar": None, "tema": tema, "gancho": gancho, "fatos": fatos}

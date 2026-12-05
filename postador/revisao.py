@@ -331,6 +331,12 @@ def _mensagem(con, msg: dict, marca: dict) -> None:
         stats = fila.estatisticas(con)
         avisar("Fila: " + (", ".join(f"{k}={v}" for k, v in sorted(stats.items())) or "vazia"))
         return
+    if texto.startswith("/post"):
+        _comando_post(con, texto, marca)
+        return
+    if texto.startswith("/agenda"):
+        _comando_agenda(con)
+        return
     if texto.startswith("/pendentes"):
         pendentes = fila.listar(con, Status.AGUARDANDO_REVISAO, limite=20)
         if not pendentes:
@@ -357,6 +363,59 @@ def _mensagem(con, msg: dict, marca: dict) -> None:
         _enviar_legenda(con, post_id, texto)
     except ErroTelegram as e:
         print(f"! legenda editada, mas reenvio falhou: {e}")
+
+
+def _comando_post(con, texto: str, marca: dict) -> None:
+    """/post formato | tema | gancho [| data] [| fatos: ...] — cria um post
+    do calendário na hora. Se a data já está dentro da antecedência (ou não
+    foi dada), vai para a Manus agora; senão, espera como os do YAML."""
+    from . import calendario, orquestrador  # evita import circular
+    from .manus import cliente as manus
+
+    try:
+        item = calendario.de_comando(texto)
+    except calendario.ErroCalendario as e:
+        avisar(str(e))
+        return
+    fila.inserir_calendario(con, item)
+    post = fila.pegar(con, fila.hash_url(f"calendario://{item['id']}"))
+    d = date.fromisoformat(item["data"])
+    resumo = (f"📅 {item['formato']} criado · {post['id'][:8]} · postar "
+              f"{DIAS[d.weekday()]} {d.strftime('%d/%m')}\n{item['tema']}")
+
+    antecedencia = int((marca.get("calendario") or {}).get("antecedencia_dias", 2))
+    if item["data"] > fila.hoje_mais(antecedencia):
+        avisar(f"{resumo}\nVai para a Manus {antecedencia} dias antes da data.")
+        return
+    if calendario.pendente(post):
+        avisar(f"{resumo}\n⚠️ Os fatos têm {calendario.PENDENTE}: não foi para a Manus.")
+        return
+    if not manus.configurado():
+        avisar(f"{resumo}\n⚠️ MANUS_API_KEY ausente: sai no próximo ciclo.")
+        return
+    try:
+        orquestrador.disparar_um(con, marca, post)
+    except manus.ErroManus as e:
+        avisar(f"{resumo}\n⚠️ A Manus recusou ({e}). Tento de novo no próximo ciclo.")
+        return
+    avisar(f"{resumo}\nNa Manus agora. Chega aqui para revisão quando ficar pronto.")
+
+
+def _comando_agenda(con) -> None:
+    abertos = {Status.NOVA.value, Status.GERANDO.value, Status.AGUARDANDO_REVISAO.value}
+    hoje = date.today().isoformat()
+    linhas = []
+    for p in fila.listar_agenda(con, limite=200):
+        if p["status"] not in abertos and (p["agendado_para"] or "") < hoje:
+            continue
+        d = date.fromisoformat(p["agendado_para"])
+        rotulo = {"nova": "na fila", "gerando": "na Manus",
+                  "aguardando_revisao": "para revisar"}.get(p["status"], p["status"])
+        linhas.append(f"{DIAS[d.weekday()]} {d.strftime('%d/%m')} · {p['formato']} · "
+                      f"{rotulo} · {(p['titulo'] or '')[:50]}")
+        if len(linhas) == 15:
+            break
+    avisar("📅 Agenda\n" + "\n".join(linhas) if linhas else "Agenda vazia.")
 
 
 def loop(con, marca: dict, parar: threading.Event | None = None) -> None:

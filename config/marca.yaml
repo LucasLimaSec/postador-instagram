@@ -2,7 +2,8 @@
 # Parâmetros do prompt de geração da Manus.
 # Este é o PADRÃO versionado. Para personalizar sem conflitar no git pull:
 #   cp config/marca.yaml config/marca.local.yaml   e edite a cópia.
-# Se marca.local.yaml existir, ele vale no lugar deste.
+# Se marca.local.yaml existir, o que estiver nele vale por cima deste,
+# chave a chave (o que faltar lá vem daqui).
 # ============================================================
 
 # Tom da legenda.
@@ -19,16 +20,58 @@ n_hashtags: 8
 descricao_template: >-
   Fundo escuro (#0B0F14) com acento em verde terminal (#00FF88).
   Tipografia sans-serif bold para o título, fonte mono para detalhes técnicos.
-  Logo/assinatura "@sua_pagina" discreta no canto inferior direito.
+  Logo/assinatura "@LanaTech" discreta no canto inferior direito.
   Composição limpa, sem fotos de banco de imagem de "hacker de capuz".
 
 # Idioma da saída. Vazio = padrão da conta Manus. Ex.: "pt-BR".
 locale: ""
 
-# Quantos posts disparar por dia (desde a meia-noite), no máximo. Cada post = 1 tarefa Manus
-# (texto + imagem) = crédito gasto. Os que sobrarem esperam o dia seguinte.
+# Teto de NOTÍCIAS disparadas por dia (desde a meia-noite). Cada post = 1
+# tarefa Manus (texto + imagem) = crédito gasto. Os que sobrarem esperam o
+# dia seguinte. Posts do calendário não contam aqui.
 posts_por_dia: 3
+
+# Teto de NOTÍCIAS por semana (desde segunda 00:00). Com o calendário
+# rodando 3 posts por semana, as notícias viram reserva. Apague a linha
+# para não ter teto semanal.
+noticias_por_semana: 3
 
 # Nota mínima do curador para virar post (0-10). O digest já filtra; isto
 # é para o Instagram, que pode ser mais exigente que o seu digest pessoal.
 nota_minima: 8
+
+# ============================================================
+# Calendário editorial (config/calendario.yaml) — posts autorais do plano
+# de marketing, com data, formato (imagem/carrossel/reels) e gancho.
+# ============================================================
+calendario:
+  # Quantos dias antes da data de postar o post vai para a Manus. Dá tempo
+  # de revisar no Telegram (e de gravar, no caso do Reels).
+  antecedencia_dias: 2
+
+# Voz dos posts do calendário. Público diferente das notícias: aqui é o
+# dono de empresa e o leigo, não quem já é da área.
+plano:
+  autor: >-
+    Lucas Lima, engenheiro de software recém-formado com foco em segurança,
+    que constrói sistemas e testa onde eles podem ser atacados
+  publico: >-
+    donos de pequenas e médias empresas e pessoas leigas em tecnologia,
+    preocupados com golpes de WhatsApp, Pix, boletos falsos e LGPD
+  tom: >-
+    simples, próximo e prático, sem jargão; quando usar um termo técnico,
+    explique com uma comparação do dia a dia
+  chamada_final: >-
+    Termine com uma pergunta para o leitor ou com um convite para salvar o
+    post e mandar para quem cuida da TI ou do financeiro da empresa
+  max_caracteres: 1500
+  n_hashtags: 6
+  # Troque o azul (#2563EB) pelo do seu currículo, se for outro.
+  descricao_template: >-
+    Fundo escuro (#0B0F14) com acento em azul (#2563EB).
+    Tipografia sans-serif bold para títulos, fonte mono só para detalhes técnicos.
+    Assinatura "@LanaTech" discreta no canto inferior direito.
+    Composição limpa, sem fotos de banco de imagem de "hacker de capuz".
+  slides_min: 5
+  slides_max: 7
+  reels_segundos: 45

@@ -8,6 +8,7 @@ A troca de status é compare-and-swap: se webhook e polling capturarem o
 mesmo post ao mesmo tempo, um ganha e o outro descarta o próprio download.
 """
 
+import json
 import os
 import re
 import threading
@@ -20,6 +21,9 @@ from .manus.prompt import (ALTURA_IMAGEM, LARGURA_IMAGEM, LIMITE_HASHTAGS_IG,
                            LIMITE_LEGENDA_IG)
 
 PASTA_IMAGENS = fila.RAIZ / "dados" / "imagens"
+# Teto de um álbum no Telegram (sendMediaGroup). O Instagram aceita mais,
+# mas um carrossel de 5 a 7 slides é o que o plano pede.
+MAX_SLIDES = 10
 
 _trava = threading.Lock()
 
@@ -45,34 +49,62 @@ def capturar(con, post, res: manus.Resultado, marca: dict) -> bool:
     if not legenda:
         _falhar(con, post, "Manus terminou sem legenda" + (f" ({res.erro})" if res.erro else ""))
         return False
-    anexo = res.imagem()
-    if not anexo:
+    formato = post["formato"] if "formato" in post.keys() else "imagem"
+    avisos = []
+    if formato == "carrossel":
+        anexos = res.slides()
+        if len(anexos) > MAX_SLIDES:
+            avisos.append(f"a Manus mandou {len(anexos)} slides: ficaram os {MAX_SLIDES} primeiros")
+            anexos = anexos[:MAX_SLIDES]
+        if len(anexos) == 1:
+            avisos.append("carrossel veio com 1 slide só")
+    else:
+        anexo = res.imagem()
+        anexos = [anexo] if anexo else []
+    if not anexos:
         _falhar(con, post, "Manus terminou sem imagem anexada")
         return False
+    roteiro = res.roteiro.strip() or None
+    if formato == "reels" and not roteiro:
+        avisos.append("Reels sem roteiro: peça na Manus ou escreva o seu")
 
     with _trava:
         atual = fila.pegar(con, post["id"])
         if not atual or atual["status"] != Status.GERANDO.value:
             return False
+        salvas = []
         try:
-            final, avisos_img = _salvar_imagem(post["id"], anexo)
+            for i, anexo in enumerate(anexos, 1):
+                nome = post["id"] if len(anexos) == 1 else f"{post['id']}-{i:02d}"
+                final, avisos_img = _salvar_imagem(nome, anexo)
+                salvas.append(final)
+                prefixo = f"slide {i}: " if len(anexos) > 1 else ""
+                avisos += [prefixo + a for a in avisos_img]
         except Exception as e:  # rede, arquivo corrompido, anexo gigante...
+            for f in salvas:
+                f.unlink(missing_ok=True)
             _falhar(con, atual, f"falha ao baixar a imagem: {e}")
             return False
 
-        avisos = avisos_img + checar_legenda(legenda, marca)
+        avisos += checar_legenda(legenda, marca)
+        if formato != "imagem" and "gancho" in post.keys() and post["gancho"]:
+            if not legenda.startswith(post["gancho"].strip()[:40]):
+                avisos.append("a legenda não começa com o gancho do calendário")
         ok = fila.mudar_status(
             con, post["id"], Status.GERANDO, Status.AGUARDANDO_REVISAO,
             f"capturado de {post['manus_task_id']}",
             legenda=legenda,
             titulo_arte=res.titulo_arte or None,
-            imagem_path=str(final),
+            imagem_path=str(salvas[0]),
+            imagens=json.dumps([str(f) for f in salvas]),
+            roteiro=roteiro,
             avisos="\n".join(avisos) or None,
             gerado_em=fila.agora(),
             erro=None,
         )
         if not ok:
-            final.unlink(missing_ok=True)
+            for f in salvas:
+                f.unlink(missing_ok=True)
         return ok
 
 

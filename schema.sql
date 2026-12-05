@@ -31,7 +31,19 @@ CREATE TABLE IF NOT EXISTS posts (
     gerado_em        TEXT,                  -- quando a captura terminou
     enviado_revisao_em TEXT,                -- quando chegou no Telegram
     postado_em       TEXT,
-    publicador       TEXT                   -- quem fechou: humano / graph_api
+    publicador       TEXT,                  -- quem fechou: humano / graph_api
+
+    -- Posts do calendário editorial (config/calendario.yaml). Notícia do
+    -- curador fica com origem='noticia' e formato='imagem'.
+    -- (Bancos antigos ganham estas colunas em fila.cliente.inicializar.)
+    origem           TEXT    NOT NULL DEFAULT 'noticia',  -- noticia / calendario
+    formato          TEXT    NOT NULL DEFAULT 'imagem',   -- imagem / carrossel / reels
+    agendado_para    TEXT,                  -- data de postar (AAAA-MM-DD)
+    gancho           TEXT,                  -- primeira frase exata da legenda
+    pilar            TEXT,                  -- alerta / bastidores / historia / oferta
+    fatos            TEXT,                  -- fatos que a Manus pode usar (não inventa)
+    imagens          TEXT,                  -- JSON: todos os slides, em ordem
+    roteiro          TEXT                   -- Reels: roteiro para gravar
 );
 
 CREATE INDEX IF NOT EXISTS idx_posts_status ON posts(status, criado_em);

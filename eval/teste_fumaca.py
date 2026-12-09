@@ -462,6 +462,26 @@ def main():
     checar(v["origem"] == "noticia" and v["formato"] == "imagem",
            "migração: post antigo vira notícia de imagem única, nada se perde")
 
+    print("\n[12] container: ciclo agendado e caminhos antigos")
+    from datetime import datetime as _dt
+    from postador import cli
+    hoje = _dt(2026, 12, 9, 6, 0)
+    checar(cli.proximo_ciclo(hoje, 7, 15, None) == _dt(2026, 12, 9, 7, 15), "antes do horário: espera")
+    checar(cli.proximo_ciclo(_dt(2026, 12, 9, 9, 0), 7, 15, "2026-12-08") is None,
+           "subiu depois do horário sem ter rodado hoje: roda já")
+    checar(cli.proximo_ciclo(_dt(2026, 12, 9, 9, 0), 7, 15, "2026-12-09") == _dt(2026, 12, 10, 7, 15),
+           "já rodou hoje: amanhã")
+    raiz, fila.RAIZ = fila.RAIZ, tmp / "app"
+    try:
+        nova = fila.RAIZ / "dados" / "imagens" / "abc.jpg"
+        nova.parent.mkdir(parents=True)
+        nova.write_bytes(b"x")
+        checar(fila.caminho_local("/home/controlador/postador/dados/imagens/abc.jpg") == nova,
+               "caminho gravado pelo systemd é achado na pasta dados do container")
+        checar(fila.caminho_local(nova) == nova, "caminho que existe fica como está")
+    finally:
+        fila.RAIZ = raiz
+
     parar.set()
     print()
     if FALHAS:

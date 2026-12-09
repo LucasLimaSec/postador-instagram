@@ -40,7 +40,8 @@ carrossel ou Reels) e a primeira frase já definidos. Veja
 - [Fontes de notícias](#fontes-de-notícias)
 - [Calendário editorial](#calendário-editorial)
 - [Webhook da Manus (opcional, recomendado)](#webhook-da-manus-opcional-recomendado)
-- [Rodando como serviço](#rodando-como-serviço)
+- [Rodando em container (recomendado)](#rodando-em-container-recomendado)
+- [Rodando como serviço (systemd)](#rodando-como-serviço-systemd)
 - [Referência da CLI](#referência-da-cli)
 - [Configuração](#configuração)
 - [Estrutura do projeto](#estrutura-do-projeto)
@@ -78,8 +79,8 @@ motivo (`postador.cli mostrar <id>`).
 
 ## Requisitos
 
-- **Linux com Python 3.10+** e systemd (feito num mini-PC de homelab; qualquer
-  máquina sempre ligada serve).
+- **Linux com Docker** (recomendado) **ou Python 3.10+ e systemd** (feito num
+  mini-PC de homelab; qualquer máquina sempre ligada serve).
 - **Conta na Manus com acesso à API** — <https://manus.im> → Settings → API.
   Cada post consome créditos (1 tarefa = texto + imagem). Conta gratuita é
   forçada para o perfil `lite`.
@@ -94,7 +95,7 @@ motivo (`postador.cli mostrar <id>`).
 ## Instalação
 
 ```bash
-git clone https://github.com/justAnormlaguy/postador-instagram.git ~/postador
+git clone https://github.com/LucasLimaSec/postador-instagram.git ~/postador
 cd ~/postador
 ```
 
@@ -487,9 +488,72 @@ se perde.
 
 ---
 
-## Rodando como serviço
+## Rodando em container (recomendado)
 
-Dois units:
+Um container só, gerido pelo `docker compose` (aparece no gerenciador de
+containers do servidor ao lado dos outros). Dentro dele roda o `servir`
+(webhook + bot + polling) e, no horário de `CICLO_HORARIO` (padrão 07:15),
+o ciclo diário — não precisa mais do timer do systemd.
+
+| Fica no host (fora da imagem) | Montado em |
+|---|---|
+| `.env` | variáveis do container (`env_file`) |
+| `dados/` (fila e imagens) | `/app/dados` |
+| `config/` (com os seus `*.local.yaml`) | `/app/config`, só leitura |
+| pasta `dados` do curador-noturno (`CURADOR_DIR`) | `/curador` |
+
+O webhook continua só em `127.0.0.1:8787` no host: o túnel (cloudflared ou
+Tailscale Funnel) não muda.
+
+**No `.env`**, além do que já tinha:
+
+```
+CURADOR_DIR=/home/controlador/curador-noturno/dados   # pasta do curador.db
+PUID=1000        # id -u do dono de dados/ e do banco do curador
+PGID=1000        # id -g
+```
+
+`CURADOR_DB`, `WEBHOOK_HOST` e o fuso (`America/Sao_Paulo`) o compose já
+ajusta para dentro do container.
+
+**Subir:**
+
+```bash
+cd ~/postador
+docker compose up -d --build
+docker compose ps                     # STATUS: Up (healthy)
+docker compose logs -f                # o log que antes ia para o journalctl
+docker compose exec postador python eval/teste_fumaca.py    # TUDO OK ✓
+```
+
+**CLI** — os mesmos comandos, dentro do container:
+
+```bash
+docker compose exec postador python -m postador.cli status
+docker compose exec postador python -m postador.cli recolher
+```
+
+**Migrar do systemd** (a fila e as imagens continuam as mesmas; caminhos
+antigos gravados no banco são achados na pasta nova):
+
+```bash
+sudo systemctl disable --now postador-servico.service postador-ciclo.timer
+cd ~/postador && git pull
+nano .env                             # CURADOR_DIR, PUID, PGID
+docker compose up -d --build
+```
+
+Se o ciclo de hoje já tinha rodado pelo timer, ele roda de novo ao subir
+(o `servir` não sabe do timer): os tetos diários contam os disparos de
+hoje, então nenhuma notícia sai duas vezes.
+
+**Atualizar:** `git pull && docker compose up -d --build`.
+
+---
+
+## Rodando como serviço (systemd)
+
+Alternativa ao container. Dois units:
 
 | Unit | Quando | O que faz |
 |---|---|---|
@@ -560,6 +624,8 @@ Todos como `python3 -m postador.cli <comando>`, dentro da pasta do projeto.
 | `TELEGRAM_IMAGEM_COMO` | `documento` | `documento` (qualidade original) ou `foto` (comprimida) |
 | `TELEGRAM_LONG_POLL` | `25` | segundos do long polling do bot |
 | `MANUTENCAO_MIN` | `15` | intervalo do polling de segurança |
+| `CICLO_HORARIO` | vazio (`07:15` no container) | HH:MM em que o `servir` roda o ciclo diário sozinho; vazio = o ciclo fica com o timer do systemd |
+| `CURADOR_DIR` / `PUID` / `PGID` | — / `1000` / `1000` | só no container: pasta do banco do curador e dono dos arquivos |
 | `EDICAO_POLL_MIN` | `2` | intervalo do polling das edições de imagem em andamento (só consulta a Manus se houver alguma) |
 | `PUBLICADOR` | `humano` | `humano` (Fase 1) ou `graph_api` (Fase 2, ainda stub) |
 
@@ -691,6 +757,9 @@ sudo systemctl restart postador-servico
 
 Se o pull trouxe mudança em `systemd/`, copie de novo para
 `/etc/systemd/system/` e rode `sudo systemctl daemon-reload`.
+
+No container: `git pull && docker compose up -d --build` (o teste de fumaça
+roda com `docker compose exec postador python eval/teste_fumaca.py`).
 
 ---
 

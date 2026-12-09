@@ -1,7 +1,7 @@
 """Módulo 3 — endpoint do webhook da Manus.
 
 Servidor HTTP da stdlib, escutando em 127.0.0.1: quem o expõe para a
-internet é um túnel (Cloudflare Tunnel, por exemplo) — o i3 não abre porta
+internet é um túnel (Cloudflare Tunnel, por exemplo) — o I5 não abre porta
 no roteador. A URL pública registrada na Manus fica em MANUS_WEBHOOK_URL.
 
 Segurança, em camadas:

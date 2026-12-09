@@ -1,0 +1,7 @@
+.git
+.env
+dados/
+config/*.local.yaml
+__pycache__/
+*.pyc
+.venv/

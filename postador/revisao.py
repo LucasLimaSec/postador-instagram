@@ -193,12 +193,12 @@ def _caminhos_imagens(post) -> list[Path]:
     bruto = _campo(post, "imagens")
     if bruto:
         try:
-            caminhos = [Path(c) for c in json.loads(bruto)]
+            caminhos = [fila.caminho_local(c) for c in json.loads(bruto)]
             if caminhos:
                 return caminhos
         except (json.JSONDecodeError, TypeError):
             pass
-    return [Path(post["imagem_path"])]
+    return [fila.caminho_local(post["imagem_path"])]
 
 
 def _enviar_album(con, post_id: str, caminhos: list[Path], legenda_tg: str) -> None:
@@ -504,7 +504,8 @@ def _editar_de_avulsa(con, marca: dict, ref: str, pedido: str) -> None:
     if not ed or not ed["resultado"]:
         avisar("⚠️ Não achei essa imagem editada.")
         return
-    _editar_avulsa(con, marca, json.loads(ed["resultado"]), pedido)
+    _editar_avulsa(con, marca, [str(fila.caminho_local(c)) for c in json.loads(ed["resultado"])],
+                   pedido)
 
 
 def _mensagem(con, msg: dict, marca: dict) -> None:

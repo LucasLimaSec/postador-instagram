@@ -1,6 +1,6 @@
 """Módulo 2 — orquestrador. Lê `nova`, dispara a Manus, grava o task_id e
 passa para `gerando`. Também faz o polling de segurança (`recolher`): o
-webhook é o caminho rápido, mas se ele não chegar — túnel caído, i3
+webhook é o caminho rápido, mas se ele não chegar — túnel caído, I5
 reiniciado — o polling captura antes de o sandbox da Manus sumir (48h).
 """
 

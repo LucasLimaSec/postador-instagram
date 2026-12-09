@@ -26,6 +26,12 @@ descricao_template: >-
 # Idioma da saída. Vazio = padrão da conta Manus. Ex.: "pt-BR".
 locale: ""
 
+# Notícias do curador-noturno viram post sozinhas? false = o postador
+# trabalha sob demanda: só o calendário (/calendario, /post no Telegram).
+# Com true, o ciclo ingere o banco do curador (CURADOR_DB) e usa os tetos
+# abaixo.
+noticias: false
+
 # Teto de NOTÍCIAS disparadas por dia (desde a meia-noite). Cada post = 1
 # tarefa Manus (texto + imagem) = crédito gasto. Os que sobrarem esperam o
 # dia seguinte. Posts do calendário não contam aqui.

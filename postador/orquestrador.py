@@ -28,13 +28,14 @@ def disparar(con, marca: dict, *, limite: int | None = None) -> dict:
        contam nesses tetos. Assim as notícias não tomam o lugar do plano.
 
     `limite` é o disparo manual (`disparar --limite N`): dispara até N
-    (calendário vencido primeiro) mesmo com os tetos cheios."""
+    (calendário vencido primeiro) mesmo com os tetos cheios — e mesmo com
+    as notícias desligadas (`noticias: false`, o padrão)."""
     antecedencia = int((marca.get("calendario") or {}).get("antecedencia_dias", 2))
     do_calendario = []
     for post in fila.listar_calendario_vencido(con, fila.hoje_mais(antecedencia)):
         if calendario.pendente(post):
             print(f"! post {post['id'][:8]} ({post['agendado_para']}): os fatos têm "
-                  f"{calendario.PENDENTE} — complete o calendário e rode importar-calendario")
+                  f"{calendario.PENDENTE} — complete com /editar {post['id'][:8]} fatos ...")
             continue
         do_calendario.append(post)
 
@@ -42,10 +43,12 @@ def disparar(con, marca: dict, *, limite: int | None = None) -> dict:
         candidatos = do_calendario[:limite]
         candidatos += fila.listar_noticias(con, Status.NOVA, limite=max(0, limite - len(candidatos)))
     else:
-        candidatos = do_calendario + fila.listar_noticias(con, Status.NOVA,
-                                                          limite=vagas_noticias(con, marca))
+        candidatos = do_calendario
+        if noticias_ativas(marca):
+            candidatos += fila.listar_noticias(con, Status.NOVA, limite=vagas_noticias(con, marca))
     if not candidatos:
-        return {"disparados": 0, "motivo": "nada vencido no calendário e teto de notícias atingido"}
+        return {"disparados": 0, "motivo": "nada vencido no calendário"
+                + (" e teto de notícias atingido" if noticias_ativas(marca) else "")}
 
     disparados = n_calendario = falhas = 0
     for post in candidatos:
@@ -86,6 +89,12 @@ def disparar_um(con, marca: dict, post) -> bool:
     if ok:
         print(f"  -> {post['id'][:8]} task {tarefa['task_id']}")
     return ok
+
+
+def noticias_ativas(marca: dict) -> bool:
+    """Notícias do curador viram post sozinhas? Desligado por padrão: o
+    postador trabalha sob demanda, pelo calendário."""
+    return bool(marca.get("noticias", False))
 
 
 def vagas_noticias(con, marca: dict) -> int:

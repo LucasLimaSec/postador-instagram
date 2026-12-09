@@ -164,6 +164,8 @@ def inserir_calendario(con, item: dict) -> str:
         "fatos": (item.get("fatos") or "").strip() or None,
     }
     atual = pegar(con, pid)
+    if atual is not None and atual["status"] == Status.NOVA.value and editado_no_bot(con, pid):
+        return "travado"  # o que você mudou pelo Telegram vale mais que o YAML
     if atual is None:
         con.execute(
             f"""INSERT INTO posts (id, fonte_link, status, criado_em, origem,
@@ -187,6 +189,40 @@ def inserir_calendario(con, item: dict) -> str:
     _evento(con, pid, Status.NOVA.value, Status.NOVA.value, "calendário atualizado")
     con.commit()
     return "atualizado"
+
+
+# Campos do calendário que o Telegram (/editar) pode trocar, e a coluna de
+# cada um. O tema também é o título que aparece na agenda.
+COLUNAS_EDITAVEIS = {
+    "data": ("agendado_para",),
+    "tema": ("fonte_resumo", "titulo"),
+    "gancho": ("gancho",),
+    "fatos": ("fatos",),
+    "formato": ("formato",),
+    "pilar": ("pilar",),
+}
+
+
+def editar_calendario(con, post_id: str, status: str, campo: str, valor) -> bool:
+    """Troca um campo de um post do calendário, com compare-and-swap no
+    status (se ele foi para a Manus no meio, a edição não vale)."""
+    colunas = COLUNAS_EDITAVEIS[campo]
+    sets = ", ".join(f"{c}=?" for c in colunas)
+    cur = con.execute(
+        f"UPDATE posts SET {sets} WHERE id=? AND status=? AND origem='calendario'",
+        (*[valor] * len(colunas), post_id, status),
+    )
+    if cur.rowcount != 1:
+        con.rollback()
+        return False
+    _evento(con, post_id, status, status, f"editado: {campo} = {str(valor)[:120]}")
+    con.commit()
+    return True
+
+
+def editado_no_bot(con, post_id: str) -> bool:
+    return con.execute("SELECT 1 FROM eventos WHERE post_id=? AND detalhe LIKE 'editado:%' LIMIT 1",
+                       (post_id,)).fetchone() is not None
 
 
 def mudar_status(con, post_id: str, de: Status, para: Status,

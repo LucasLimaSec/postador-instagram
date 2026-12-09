@@ -151,6 +151,8 @@ def main():
     con = fila.conectar()
     fila.inicializar(con)
     marca = prompt.carregar_marca()
+    checar(marca["noticias"] is False, "notícias do curador desligadas por padrão (sob demanda)")
+    marca["noticias"] = True   # os testes de [2] a [9] exercitam o fluxo de notícias
     marca["posts_por_dia"] = 2
 
     print("\n[1] máquina de estados")
@@ -440,6 +442,9 @@ def main():
     print("\n[10b] /post e /agenda no Telegram")
     post_pelo_telegram(con, marca)
 
+    print("\n[10d] calendário sob demanda pelo Telegram")
+    calendario_pelo_bot(con, marca, tmp)
+
     print("\n[10c] edição de imagem por pedido")
     edicao_de_imagem(con, marca, tmp)
 
@@ -690,6 +695,108 @@ def post_pelo_telegram(con, marca):
         agenda = tg.ultimas("sendMessage")[-1]["text"]
         checar(agenda.startswith("📅 Agenda") and "Tour" in agenda and "na Manus" in agenda,
                "/agenda lista os próximos posts com a situação")
+    finally:
+        manus.configurado = manus_configurado
+
+
+def calendario_pelo_bot(con, marca, tmp):
+    from datetime import date as _date, timedelta as _td
+    from postador import calendario
+
+    marca = {**marca, "noticias": False, "calendario": {"antecedencia_dias": 2}}
+    tg = TelegramFalso()
+    revisao._api = tg
+    criadas = []
+
+    def criar_falso(texto, **kw):
+        criadas.append(texto)
+        return {"task_id": f"cb{len(criadas)}", "task_url": "u"}
+    manus.criar_tarefa = criar_falso
+    manus_configurado, manus.configurado = manus.configurado, lambda: True
+
+    def msg(texto):
+        revisao.processar_update(con, {"message": {"message_id": 7100, "chat": {"id": "42"},
+                                                   "text": texto}}, marca)
+
+    def ultima():
+        return tg.ultimas("sendMessage")[-1]["text"]
+
+    try:
+        fila.inserir(con, link="https://ex.test/noticia-desligada", resumo="N", nota=10)
+        r = orquestrador.disparar(con, marca)
+        checar(fila.pegar(con, fila.hash_url("https://ex.test/noticia-desligada"))["status"] == "nova"
+               and not any("noticia-desligada" in t for t in criadas),
+               f"com noticias: false, notícia não vai para a Manus ({r})")
+
+        d = lambda n: (_date.today() + _td(days=n)).strftime("%d/%m/%Y")  # noqa: E731
+        msg(f"""/calendario
+{d(1)} | carrossel | Golpe do boleto | "Boleto com QR code também engana."
+{d(20)} | reels | Bastidores do lab | Este é o meu laboratório. | fatos: uso Proxmox
+ontem-não | imagem | x | y
+{d(25)} | imagem | Senha forte | Senha forte não precisa ser difícil.""")
+        saida = ultima()
+        checar(saida.startswith("📅 3 post(s)") and "linha 3" in saida,
+               "/calendario cria 3 posts e aponta a linha errada")
+        checar(len(criadas) == 1 and "Boleto com QR code" in criadas[0] and "Na Manus agora" in saida,
+               "post dentro da antecedência vai para a Manus na hora")
+        posts = {p["titulo"]: p for p in fila.listar_agenda(con, limite=500)}
+        reels, senha, boleto = posts["Bastidores do lab"], posts["Senha forte"], posts["Golpe do boleto"]
+        checar(reels["status"] == "nova" and reels["fatos"] == "uso Proxmox",
+               "post distante espera, com os fatos")
+
+        msg("/agenda")
+        agenda = tg.ultimas("sendMessage")[-1]
+        checar(agenda.get("parse_mode") == "HTML" and f"<code>{reels['id'][:8]}</code>" in agenda["text"],
+               "/agenda mostra o id de cada post")
+
+        msg(f"/editar {reels['id'][:8]} data {d(10)}")
+        checar(fila.pegar(con, reels["id"])["agendado_para"] == (_date.today() + _td(days=10)).isoformat()
+               and "data →" in ultima(), "/editar muda a data")
+        msg(f"/editar {reels['id'][:8]} gancho \"Esse é o meu lab.\"")
+        checar(fila.pegar(con, reels["id"])["gancho"] == "Esse é o meu lab.", "/editar muda o gancho")
+        msg(f"/editar {reels['id'][:8]} tema Meu laboratório em casa")
+        p = fila.pegar(con, reels["id"])
+        checar(p["titulo"] == p["fonte_resumo"] == "Meu laboratório em casa", "/editar muda o tema")
+        msg(f"/editar {reels['id'][:8]} formato video")
+        checar("não existe" in ultima(), "/editar recusa formato inválido")
+        msg(f"/editar {boleto['id'][:8]} gancho outro")
+        checar("só a data" in ultima() and fila.pegar(con, boleto["id"])["gancho"] != "outro",
+               "post já na Manus: só a data muda")
+        msg(f"/editar {boleto['id'][:8]} data {d(3)}")
+        checar(fila.pegar(con, boleto["id"])["agendado_para"] == (_date.today() + _td(days=3)).isoformat(),
+               "...e a data muda")
+        msg(f"/editar {reels['id'][:8]} data {d(1)}")
+        checar(fila.pegar(con, reels["id"])["status"] == "gerando" and "Na Manus agora" in ultima(),
+               "data trazida para perto: vai para a Manus na hora")
+
+        yml = tmp / "cal-bot.yaml"
+        item_id = "editado-no-bot"
+        yml.write_text(f"posts:\n  - id: {item_id}\n    data: {fila.hoje_mais(30)}\n"
+                       f"    formato: imagem\n    tema: Do YAML\n    gancho: Gancho do YAML.\n",
+                       encoding="utf-8")
+        calendario.importar(con, yml)
+        pid = fila.hash_url(f"calendario://{item_id}")
+        msg(f"/editar {pid[:8]} gancho Gancho do bot.")
+        r = calendario.importar(con, yml)
+        checar(r["travado"] == 1 and fila.pegar(con, pid)["gancho"] == "Gancho do bot.",
+               "reimportar o YAML não desfaz o que foi editado pelo bot")
+
+        msg(f"/cancelar {senha['id'][:8]}")
+        checar(fila.pegar(con, senha["id"])["status"] == "descartada" and "/reativar" in ultima(),
+               "/cancelar tira do calendário (vira descartada)")
+        msg("/agenda")
+        checar("Senha forte" not in tg.ultimas("sendMessage")[-1]["text"], "cancelado some da /agenda")
+        msg(f"/reativar {senha['id'][:8]}")
+        checar(fila.pegar(con, senha["id"])["status"] == "nova", "/reativar devolve ao calendário")
+        msg(f"/cancelar {reels['id'][:8]}")
+        checar("não dá para cancelar" in ultima(), "post na Manus não é cancelado")
+
+        msg(f"/ver {senha['id'][:8]}")
+        checar("gancho: Senha forte não precisa ser difícil." in ultima(), "/ver mostra o post inteiro")
+        msg("/editar zzzzzzzz data amanhã")
+        checar("Não achei" in ultima(), "id desconhecido é avisado")
+        msg("/ajuda")
+        checar("/calendario" in ultima() and "/editar" in ultima(), "/ajuda lista os comandos")
     finally:
         manus.configurado = manus_configurado
 

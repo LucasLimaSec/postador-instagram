@@ -141,6 +141,11 @@ def processar_evento(evento: dict, con=None) -> str:
     con = con or fila.conectar()
     try:
         post = fila.pegar_por_task(con, task_id)
+        if not post:
+            ed = fila.edicao_por_task(con, task_id)
+            if ed:
+                from . import edicao  # evita import circular
+                return edicao.processar_evento(con, tipo, detalhe, ed)
         if not post or post["status"] != Status.GERANDO.value:
             return "sem post gerando para esta tarefa"
 

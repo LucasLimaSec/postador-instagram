@@ -13,7 +13,7 @@ import os
 import sys
 import threading
 
-from . import calendario, ingestao, orquestrador, publicador, revisao, webhook
+from . import calendario, edicao, ingestao, orquestrador, publicador, revisao, webhook
 from .fila import Status
 from .fila import cliente as fila
 from .manus import cliente as manus
@@ -21,6 +21,8 @@ from .manus import prompt
 
 CURADOR_DB = os.environ.get("CURADOR_DB", "").strip()
 MANUTENCAO_MIN = float(os.environ.get("MANUTENCAO_MIN", "15"))
+# Edição de imagem é interativa: sem webhook, o polling dela é mais curto.
+EDICAO_POLL_MIN = float(os.environ.get("EDICAO_POLL_MIN", "2"))
 
 
 def _con(args):
@@ -95,6 +97,7 @@ def cmd_recolher(args):
     """Polling na mão: captura o que ficou pronto e já entrega no Telegram."""
     con = _con(args)
     print(orquestrador.recolher(con, prompt.carregar_marca(), idade_min_minutos=0))
+    print("edições de imagem:", edicao.recolher(con, idade_min_minutos=0))
     print(publicador.entregar_pendentes(con))
 
 
@@ -126,6 +129,7 @@ def cmd_ciclo(args):
 
     print("== recolher (polling de segurança) ==")
     print(orquestrador.recolher(con, marca))
+    print("edições de imagem:", edicao.recolher(con))
 
     print("== disparar ==")
     if not manus.configurado():
@@ -162,7 +166,20 @@ def cmd_servir(args):
             if parar.wait(MANUTENCAO_MIN * 60):
                 return
 
+    def edicoes():
+        # Só consulta a Manus quando há edição em andamento.
+        con_e = fila.conectar(args.banco)
+        while not parar.wait(EDICAO_POLL_MIN * 60):
+            try:
+                if fila.listar_edicoes_gerando(con_e):
+                    r = edicao.recolher(con_e)
+                    if r["capturadas"] or r["falhas"]:
+                        print(f"edições: {r}")
+            except Exception as ex:
+                print(f"! edições: {ex!r}")
+
     threading.Thread(target=manutencao, daemon=True, name="manutencao").start()
+    threading.Thread(target=edicoes, daemon=True, name="edicoes").start()
     if not args.sem_webhook:
         threading.Thread(target=webhook.servir, args=(parar,), daemon=True,
                          name="webhook").start()
@@ -301,6 +318,28 @@ def cmd_ver_prompt(args):
     print(prompt.montar_post(prompt.carregar_marca(), p)[0])
 
 
+def cmd_editar_imagem(args):
+    """O mesmo que o 🎨 do Telegram, pela CLI (o resultado chega no chat)."""
+    con = _con(args)
+    p = _post(con, args.id)
+    slides = [int(x) for x in args.slides.split(",")] if args.slides else None
+    try:
+        ed = edicao.pedir(con, prompt.carregar_marca(), p, args.pedido, slides)
+    except (edicao.ErroEdicao, manus.ErroManus) as e:
+        print(f"✗ {e}")
+        sys.exit(1)
+    print(f"edição {ed} na Manus; chega no Telegram quando ficar pronta")
+
+
+def cmd_edicoes(args):
+    con = _con(args)
+    for e in con.execute("SELECT * FROM edicoes ORDER BY id DESC LIMIT ?", (args.limite,)):
+        onde = e["post_id"][:8] if e["post_id"] else "avulsa"
+        print(f"{e['id']:4d}  {e['criado_em'][:16]}  {e['status']:8s}  {onde}  "
+              f"slides={e['slides']}  {e['pedido'][:60]}"
+              + (f"\n      erro: {e['erro']}" if e["erro"] else ""))
+
+
 def cmd_reprocessar(args):
     """falha -> nova, com tentativas zeradas. Para depois de corrigir a causa."""
     con = _con(args)
@@ -375,6 +414,12 @@ def main(argv=None):
     l = add("listar", cmd_listar, "lista posts de um status")
     l.add_argument("status", choices=[s.value for s in Status])
     l.add_argument("--limite", type=int, default=30)
+    e = add("editar-imagem", cmd_editar_imagem, "pede à Manus para editar as imagens de um post")
+    e.add_argument("id", help="id ou os 8 primeiros caracteres")
+    e.add_argument("pedido", help='o que mudar, ex.: "fundo azul-escuro"')
+    e.add_argument("--slides", help="posições a editar, ex.: 2 ou 2,4 (padrão: todas)")
+    e = add("edicoes", cmd_edicoes, "últimas edições de imagem e o status de cada uma")
+    e.add_argument("--limite", type=int, default=20)
     for nome, fn, ajuda in [
         ("mostrar", cmd_mostrar, "detalhe e histórico de um post"),
         ("ver-prompt", cmd_ver_prompt, "imprime o prompt que vai para a Manus"),

@@ -4,6 +4,7 @@ caminhos chegando no mesmo post (webhook e polling, por exemplo) nunca
 processam a mesma coisa duas vezes."""
 
 import hashlib
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -237,6 +238,92 @@ def editar_legenda(con, post_id: str, legenda: str, avisos: str | None) -> bool:
             Status.AGUARDANDO_REVISAO.value, f"legenda editada ({len(legenda)} chars)")
     con.commit()
     return True
+
+
+# ------------------------------------------------------- edição de imagem
+# O post fica em `aguardando_revisao` o tempo todo: a edição não é uma
+# transição de status, só troca as imagens. Quem manda é a tabela edicoes,
+# com o próprio compare-and-swap (gerando -> pronta / falha).
+
+def criar_edicao(con, *, post_id: str | None, slides: list[int], origem: list[str],
+                 pedido: str, task_id: str, task_url: str | None) -> int:
+    cur = con.execute(
+        """INSERT INTO edicoes (post_id, slides, origem, pedido, status,
+               manus_task_id, manus_task_url, criado_em)
+           VALUES (?,?,?,?, 'gerando', ?,?,?)""",
+        (post_id, json.dumps(slides), json.dumps(origem), pedido, task_id, task_url,
+         agora()),
+    )
+    if post_id:
+        alvo = "todas" if len(slides) != 1 else f"slide {slides[0]}"
+        _evento(con, post_id, Status.AGUARDANDO_REVISAO.value,
+                Status.AGUARDANDO_REVISAO.value,
+                f"edição de imagem pedida ({alvo}, task {task_id}): {pedido[:150]}")
+    con.commit()
+    return cur.lastrowid
+
+
+def pegar_edicao(con, edicao_id: int) -> sqlite3.Row | None:
+    return con.execute("SELECT * FROM edicoes WHERE id=?", (edicao_id,)).fetchone()
+
+
+def edicao_por_task(con, task_id: str) -> sqlite3.Row | None:
+    return con.execute("SELECT * FROM edicoes WHERE manus_task_id=?", (task_id,)).fetchone()
+
+
+def edicao_em_andamento(con, post_id: str) -> sqlite3.Row | None:
+    return con.execute(
+        "SELECT * FROM edicoes WHERE post_id=? AND status='gerando' ORDER BY id DESC LIMIT 1",
+        (post_id,),
+    ).fetchone()
+
+
+def listar_edicoes_gerando(con) -> list[sqlite3.Row]:
+    return con.execute(
+        "SELECT * FROM edicoes WHERE status='gerando' ORDER BY id").fetchall()
+
+
+def falhar_edicao(con, edicao_id: int, erro: str) -> bool:
+    cur = con.execute(
+        "UPDATE edicoes SET status='falha', erro=?, concluido_em=? WHERE id=? AND status='gerando'",
+        (erro[:500], agora(), edicao_id),
+    )
+    con.commit()
+    return cur.rowcount == 1
+
+
+def concluir_edicao(con, edicao_id: int, resultado: list[str], *,
+                    post_id: str | None = None, imagens_antes: str | None = None,
+                    imagens_depois: list[str] | None = None) -> str:
+    """Fecha a edição e, se for de um post, troca as imagens dele — tudo na
+    mesma transação. As duas trocas são compare-and-swap: a edição precisa
+    estar `gerando` e o post precisa estar `aguardando_revisao` com as mesmas
+    imagens de quando a edição foi lida.
+
+    Retorna "ok", "edicao" (outro caminho já fechou esta edição) ou
+    "post" (o post foi postado/descartado ou mudou de imagens no meio)."""
+    cur = con.execute(
+        "UPDATE edicoes SET status='pronta', resultado=?, concluido_em=?, erro=NULL "
+        "WHERE id=? AND status='gerando'",
+        (json.dumps(resultado), agora(), edicao_id),
+    )
+    if cur.rowcount != 1:
+        con.rollback()
+        return "edicao"
+    if post_id:
+        cur = con.execute(
+            "UPDATE posts SET imagens=?, imagem_path=? "
+            "WHERE id=? AND status=? AND imagens IS ?",
+            (json.dumps(imagens_depois), imagens_depois[0], post_id,
+             Status.AGUARDANDO_REVISAO.value, imagens_antes),
+        )
+        if cur.rowcount != 1:
+            con.rollback()
+            return "post"
+        _evento(con, post_id, Status.AGUARDANDO_REVISAO.value, Status.AGUARDANDO_REVISAO.value,
+                f"imagens editadas (edição {edicao_id})")
+    con.commit()
+    return "ok"
 
 
 def _evento(con, post_id, de, para, detalhe) -> None:

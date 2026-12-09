@@ -2,7 +2,8 @@
 """Teste de fumaça: roda o fluxo inteiro com Manus e Telegram falsos.
 
 Valida ingestão do curador, dedup por hash, teto diário, calendário
-editorial (carrossel, Reels, data de postar), máquina de estados, webhook de verdade (HTTP + assinatura RSA), polling, falha com
+editorial (carrossel, Reels, data de postar), edição de imagem por pedido,
+máquina de estados, webhook de verdade (HTTP + assinatura RSA), polling, falha com
 retry, normalização da imagem e o bot de revisão — SEM chave e sem
 internet. Rode sempre que mexer no código:
 
@@ -439,6 +440,9 @@ def main():
     print("\n[10b] /post e /agenda no Telegram")
     post_pelo_telegram(con, marca)
 
+    print("\n[10c] edição de imagem por pedido")
+    edicao_de_imagem(con, marca, tmp)
+
     print("\n[11] banco antigo ganha as colunas novas")
     antigo = sqlite3.connect(tmp / "antigo.db")
     antigo.execute("CREATE TABLE posts (id TEXT PRIMARY KEY, fonte_link TEXT NOT NULL, "
@@ -588,8 +592,10 @@ def calendario_e_carrossel(con, marca, tmp):
     legenda_album = json.loads(album[-1]["media"])[0]["caption"]
     checar("📅 Postar" in legenda_album and "Carrossel" in legenda_album,
            "contexto mostra o dia de postar e o formato")
-    checar(con.execute("SELECT COUNT(*) c FROM mensagens WHERE post_id=? AND tipo='imagem'",
-                       (id_car,)).fetchone()["c"] == 3, "cada slide registrado (responder edita)")
+    checar([l["tipo"] for l in con.execute(
+                "SELECT tipo FROM mensagens WHERE post_id=? AND tipo LIKE 'slide:%' "
+                "ORDER BY message_id", (id_car,))] == ["slide:1", "slide:2", "slide:3"],
+           "cada slide registrado com a posição (responder edita)")
 
     # Reels: capa + roteiro, e aviso se a legenda fugiu do gancho
     IMAGENS["https://cdn.test/capa.png"] = png(1080, 1350)
@@ -668,6 +674,177 @@ def post_pelo_telegram(con, marca):
         manus.configurado = manus_configurado
 
 
+def edicao_de_imagem(con, marca, tmp):
+    from postador import edicao
+
+    # o pedido vai para a Manus com as imagens anexadas
+    enviado = {}
+
+    def chamar(metodo, rota, *, params=None, json=None):
+        enviado["corpo"] = json
+        return {"ok": True, "task_id": "tx", "task_url": "u"}
+    chamar_original, manus._chamar = manus._chamar, chamar
+    try:
+        img = tmp / "teste.jpg"
+        img.write_bytes(png(10, 10))
+        manus._criar_tarefa_original("edite", schema=prompt.SCHEMA_EDICAO, arquivos=[img])
+    finally:
+        manus._chamar = chamar_original
+    partes = enviado["corpo"]["message"]["content"]
+    checar(partes[0] == {"type": "text", "text": "edite"} and partes[1]["type"] == "file"
+           and partes[1]["file_data"].startswith("data:image/jpeg;base64,")
+           and partes[1]["filename"] == "teste.jpg",
+           "task.create leva o texto + a imagem como file_data")
+    s = prompt.SCHEMA_EDICAO
+    checar(s["additionalProperties"] is False and set(s["required"]) == set(s["properties"]),
+           "schema da edição no formato exigido pela Manus")
+
+    tg = TelegramFalso()
+    revisao._api = tg
+    criadas = []
+
+    def criar_falso(texto, **kw):
+        criadas.append((texto, kw))
+        return {"task_id": f"ed{len(criadas)}", "task_url": "u"}
+    manus.criar_tarefa = criar_falso
+    manus_configurado, manus.configurado = manus.configurado, lambda: True
+
+    def clique(dados):
+        revisao.processar_update(con, {"callback_query": {
+            "id": "cq", "data": dados, "message": {"message_id": 999, "chat": {"id": "42"}}}}, marca)
+
+    def msg(texto, reply_to=None, **extra):
+        m = {"message_id": 8000, "chat": {"id": "42"}, "text": texto, **extra}
+        if reply_to:
+            m["reply_to_message"] = {"message_id": reply_to}
+        revisao.processar_update(con, {"message": m}, marca)
+
+    def ultima():
+        return tg.ultimas("sendMessage")[-1]["text"]
+
+    try:
+        id_car = fila.hash_url("calendario://hoje-carrossel")
+        car = fila.pegar(con, id_car)
+        antes = json.loads(car["imagens"])
+        checar(car["status"] == "aguardando_revisao" and len(antes) == 3, "carrossel em revisão")
+        checar("im:" in revisao._teclado(id_car), "legenda ganha o botão 🎨 Imagem")
+
+        clique(f"im:{id_car}")
+        teclado = json.loads(tg.ultimas("sendMessage")[-1]["reply_markup"])["inline_keyboard"]
+        dados = [b["callback_data"] for linha in teclado for b in linha]
+        checar(dados == [f"is:{id_car}:todas", f"is:{id_car}:1", f"is:{id_car}:2", f"is:{id_car}:3"],
+               "carrossel: 🎨 pergunta se é todas ou qual slide")
+        clique(f"is:{id_car}:2")
+        pedido_msg = tg.proximo
+        checar("slide 2" in ultima(), "escolheu o slide 2: bot pede o que mudar")
+        msg("deixe o fundo azul-escuro", reply_to=pedido_msg)
+        texto, kw = criadas[-1]
+        checar(kw["arquivos"] == [antes[1]] and kw["schema"] is prompt.SCHEMA_EDICAO,
+               "só o slide 2 vai anexado para a Manus")
+        checar("deixe o fundo azul-escuro" in texto and "slide 2 de um carrossel de 3" in texto
+               and "1080x1350" in texto, "prompt traz o pedido, a posição e o formato 4:5")
+        checar("Pedido na Manus" in ultima(), "bot confirma o pedido")
+        ed = fila.edicao_por_task(con, "ed1")
+        checar(ed and ed["status"] == "gerando" and json.loads(ed["slides"]) == [2],
+               "edição registrada como gerando")
+        checar(fila.pegar(con, id_car)["status"] == "aguardando_revisao",
+               "post continua aguardando_revisao durante a edição")
+
+        msg("/imagem 3 outro pedido", reply_to=pedido_msg)
+        checar(len(criadas) == 1 and "Já tem uma edição" in ultima(),
+               "segunda edição no mesmo post espera a primeira")
+
+        # webhook entrega a edição
+        IMAGENS["https://cdn.test/editada-01.png"] = png(1080, 1350)
+        n_album = len(tg.ultimas("sendMediaGroup"))
+        evento = {"event_type": "task_stopped", "task_detail": {
+            "task_id": "ed1", "message": "feito", "stop_reason": "finish",
+            "attachments": [{"file_name": "editada-01.png", "url": "https://cdn.test/editada-01.png"}],
+            "structured_output": {"success": True, "value": {
+                "nomes_arquivos_slides": ["editada-01.png"], "resumo": "fundo trocado"}}}}
+        checar(webhook.processar_evento(evento, con) == "capturado", "webhook captura a edição")
+        depois = json.loads(fila.pegar(con, id_car)["imagens"])
+        checar(depois[0] == antes[0] and depois[2] == antes[2] and depois[1] != antes[1]
+               and "-e" in depois[1], "só o slide 2 foi trocado")
+        checar(Path(antes[1]).is_file(), "imagem antiga continua no disco")
+        checar(fila.edicao_por_task(con, "ed1")["status"] == "pronta", "edição -> pronta")
+        textos = [m["text"] for m in tg.ultimas("sendMessage")]
+        checar(any("Edição pronta" in t and "fundo trocado" in t for t in textos),
+               "chat avisa que ficou pronta, com o resumo da Manus")
+        checar(len(tg.ultimas("sendMediaGroup")) == n_album + 1 and textos[-1] == car["legenda"],
+               "carrossel inteiro reenviado, legenda com botões por último")
+        checar(webhook.processar_evento(evento, con) == "edição já resolvida",
+               "evento repetido não aplica de novo")
+
+        # atalho: responder a um slide do álbum com /imagem
+        slide3 = con.execute("SELECT message_id FROM mensagens WHERE post_id=? AND tipo='slide:3' "
+                             "ORDER BY message_id DESC", (id_car,)).fetchone()["message_id"]
+        msg("/imagem aumente o título", reply_to=slide3)
+        checar(criadas[-1][1]["arquivos"] == [depois[2]], "/imagem respondendo ao slide 3 edita só ele")
+        IMAGENS["https://cdn.test/rasc.png"] = png(10, 10)
+        IMAGENS["https://cdn.test/e3.png"] = png(1080, 1350)
+        manus.resultado = lambda task_id, carencia_s=600: manus.Resultado(
+            "pronto", estruturado_ok=True, anexos=[
+                manus.Anexo("aaa-rascunho.png", "https://cdn.test/rasc.png"),
+                manus.Anexo("editada-01.png", "https://cdn.test/e3.png")])
+        r = edicao.recolher(con, idade_min_minutos=0)
+        final = json.loads(fila.pegar(con, id_car)["imagens"])
+        checar(r["capturadas"] == 1 and final[2] != depois[2] and final[:2] == depois[:2],
+               f"polling captura a edição e ignora o rascunho ({r})")
+
+        # todas as imagens; a Manus devolve menos que o pedido -> falha avisada
+        legenda_msg = con.execute("SELECT message_id FROM mensagens WHERE post_id=? AND tipo='legenda' "
+                                  "ORDER BY message_id DESC", (id_car,)).fetchone()["message_id"]
+        msg("/imagem cores mais vivas", reply_to=legenda_msg)
+        checar(len(criadas[-1][1]["arquivos"]) == 3 and "3 slides de um carrossel" in criadas[-1][0],
+               "/imagem respondendo à legenda edita todas")
+        r = edicao.recolher(con, idade_min_minutos=0)
+        ed = fila.edicao_por_task(con, f"ed{len(criadas)}")
+        checar(ed["status"] == "falha" and "esperava 3" in ed["erro"]
+               and json.loads(fila.pegar(con, id_car)["imagens"]) == final,
+               "resultado incompleto: falha sem mexer nas imagens")
+        checar("falhou" in ultima() and "de novo" in ultima(), "chat avisa a falha")
+
+        msg(f"/imagem {id_car[:8]} 9 teste")
+        checar("não existe o slide 9" in ultima(), "/imagem <id> com slide inexistente é recusado")
+
+        # imagem avulsa: foto com o pedido na legenda
+        foto = tmp / "minha.jpg"
+        foto.write_bytes(png(800, 800))
+        baixar_tg, revisao._baixar_do_telegram = revisao._baixar_do_telegram, lambda fid, nome: foto
+        try:
+            msg("", photo=[{"file_id": "p", "file_unique_id": "u1"}], caption="tire o fundo")
+        finally:
+            revisao._baixar_do_telegram = baixar_tg
+        texto, kw = criadas[-1]
+        checar(kw["arquivos"] == [str(foto)] and "proporção" in texto and "tire o fundo" in texto,
+               "foto com legenda vira edição avulsa (mantém a proporção)")
+        avulsa = fila.edicao_por_task(con, f"ed{len(criadas)}")
+        IMAGENS["https://cdn.test/av.png"] = png(800, 800)
+        res = manus.Resultado("pronto", estruturado_ok=True, nomes_slides=["editada-01.png"],
+                              anexos=[manus.Anexo("editada-01.png", "https://cdn.test/av.png")])
+        checar(edicao.capturar(con, avulsa, res), "edição avulsa capturada")
+        resultado = json.loads(fila.pegar_edicao(con, avulsa["id"])["resultado"])
+        from PIL import Image
+        with Image.open(resultado[0]) as im:
+            checar(im.size == (800, 800), "avulsa não é recortada para 4:5")
+        checar(tg.ultimas("sendDocument") and "Edição pronta" in tg.ultimas("sendDocument")[-1]["caption"],
+               "imagem avulsa editada volta para o chat")
+        msg("agora com borda", reply_to=tg.proximo)
+        checar(criadas[-1][1]["arquivos"] == resultado, "responder à avulsa edita de novo o resultado")
+
+        msg("", photo=[{"file_id": "p", "file_unique_id": "u2"}])
+        checar("pedido na legenda" in ultima(), "foto sem legenda: bot explica")
+
+        fila.mudar_status(con, id_car, Status.AGUARDANDO_REVISAO, Status.POSTADA, "teste")
+        n = len(criadas)
+        msg("/imagem tarde demais", reply_to=slide3)
+        checar(len(criadas) == n and "já está postada" in ultima(), "post postado não aceita edição")
+    finally:
+        manus.configurado = manus_configurado
+        manus.resultado = manus._resultado_original
+
+
 def _vivo(porta) -> bool:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{porta}/saude", timeout=1) as r:
@@ -701,6 +878,7 @@ def _api_manus_falsa(task_id):
 
 
 manus._resultado_original = manus.resultado
+manus._criar_tarefa_original = manus.criar_tarefa
 
 if __name__ == "__main__":
     main()

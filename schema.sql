@@ -54,9 +54,31 @@ CREATE TABLE IF NOT EXISTS mensagens (
     chat_id     TEXT    NOT NULL,
     message_id  INTEGER NOT NULL,
     post_id     TEXT    NOT NULL,
-    tipo        TEXT    NOT NULL,           -- imagem / legenda / pedido_edicao
+    tipo        TEXT    NOT NULL,           -- imagem / slide:N / legenda / pedido_edicao / pedido_imagem:ALVO
     PRIMARY KEY (chat_id, message_id)
 );
+
+-- Edição de imagem por pedido no Telegram ("deixe o fundo azul"). Cada
+-- pedido é uma tarefa da Manus com as imagens anexadas. O post não muda de
+-- status: continua `aguardando_revisao`, só troca as imagens quando a
+-- edição fica pronta. As imagens antigas ficam no disco (nada é apagado).
+-- post_id NULL = imagem avulsa mandada no chat, fora de qualquer post.
+CREATE TABLE IF NOT EXISTS edicoes (
+    id             INTEGER PRIMARY KEY,
+    post_id        TEXT,
+    slides         TEXT    NOT NULL,        -- JSON: posições (1..N) editadas
+    origem         TEXT    NOT NULL,        -- JSON: imagens mandadas à Manus
+    pedido         TEXT    NOT NULL,
+    status         TEXT    NOT NULL DEFAULT 'gerando',  -- gerando / pronta / falha
+    manus_task_id  TEXT    UNIQUE,
+    manus_task_url TEXT,
+    resultado      TEXT,                    -- JSON: imagens editadas, na ordem
+    erro           TEXT,
+    criado_em      TEXT    NOT NULL,
+    concluido_em   TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_edicoes_status ON edicoes(status, criado_em);
 
 -- Trilha de auditoria: cada transição de status, com quem e por quê.
 CREATE TABLE IF NOT EXISTS eventos (

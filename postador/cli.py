@@ -6,12 +6,16 @@ Dois processos em produção:
             calendário, ingere, dispara a Manus, recolhe e entrega.
   servir  — serviço contínuo: webhook da Manus + bot do Telegram + polling
             de segurança a cada N minutos.
+
+No container, um processo só: `servir` com CICLO_HORARIO=07:15 roda o
+ciclo por conta própria (sem timer do systemd).
 """
 
 import argparse
 import os
 import sys
 import threading
+from datetime import datetime, timedelta
 
 from . import calendario, edicao, ingestao, orquestrador, publicador, revisao, webhook
 from .fila import Status
@@ -23,6 +27,31 @@ CURADOR_DB = os.environ.get("CURADOR_DB", "").strip()
 MANUTENCAO_MIN = float(os.environ.get("MANUTENCAO_MIN", "15"))
 # Edição de imagem é interativa: sem webhook, o polling dela é mais curto.
 EDICAO_POLL_MIN = float(os.environ.get("EDICAO_POLL_MIN", "2"))
+# HH:MM para o `servir` rodar o ciclo diário sozinho (container). Vazio =
+# o ciclo fica com o timer do systemd, como antes.
+CICLO_HORARIO = os.environ.get("CICLO_HORARIO", "").strip()
+
+
+def _horario(texto: str) -> tuple[int, int]:
+    try:
+        h, m = (int(x) for x in texto.split(":"))
+        if 0 <= h < 24 and 0 <= m < 60:
+            return h, m
+    except ValueError:
+        pass
+    raise SystemExit(f"✗ CICLO_HORARIO inválido: {texto!r} (use HH:MM, ex.: 07:15)")
+
+
+def proximo_ciclo(agora: datetime, h: int, m: int, ultimo: str | None) -> datetime | None:
+    """None = rodar já: passou do horário de hoje e o ciclo de hoje ainda
+    não rodou (serviço reiniciado ou parado na hora, como o Persistent=true
+    do timer). Senão, quando rodar."""
+    alvo = agora.replace(hour=h, minute=m, second=0, microsecond=0)
+    if agora >= alvo:
+        if ultimo != agora.date().isoformat():
+            return None
+        alvo += timedelta(days=1)
+    return alvo
 
 
 def _con(args):
@@ -178,7 +207,27 @@ def cmd_servir(args):
             except Exception as ex:
                 print(f"! edições: {ex!r}")
 
+    def agendador(h, m):
+        con_c = fila.conectar(args.banco)
+        print(f"ciclo diário às {h:02d}:{m:02d} (CICLO_HORARIO)")
+        while True:
+            agora = datetime.now()
+            quando = proximo_ciclo(agora, h, m, fila.kv_ler(con_c, "ciclo_ultimo"))
+            if quando is None:
+                fila.kv_gravar(con_c, "ciclo_ultimo", agora.date().isoformat())
+                try:
+                    cmd_ciclo(args)
+                except Exception as ex:  # o serviço não cai por causa do ciclo
+                    print(f"! ciclo: {ex!r}")
+                continue
+            # Acorda pelo menos a cada 5 min: relógio ajustado não atrasa o ciclo.
+            if parar.wait(min((quando - agora).total_seconds(), 300)):
+                return
+
     threading.Thread(target=manutencao, daemon=True, name="manutencao").start()
+    if CICLO_HORARIO:
+        threading.Thread(target=agendador, args=_horario(CICLO_HORARIO), daemon=True,
+                         name="ciclo").start()
     threading.Thread(target=edicoes, daemon=True, name="edicoes").start()
     if not args.sem_webhook:
         threading.Thread(target=webhook.servir, args=(parar,), daemon=True,

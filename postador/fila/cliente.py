@@ -103,6 +103,24 @@ def inicializar(con: sqlite3.Connection) -> None:
     con.commit()
 
 
+def caminho_local(caminho: str | Path) -> Path:
+    """Caminho de imagem gravado no banco, visto desta instalação.
+
+    O banco guarda caminhos absolutos. Quando o projeto muda de lugar (do
+    systemd em /home/controlador/postador para o container em /app), o
+    `dados/...` continua o mesmo: troca o começo pela pasta dados atual."""
+    caminho = Path(caminho)
+    if caminho.exists():
+        return caminho
+    partes = caminho.parts
+    if "dados" in partes:
+        i = len(partes) - 1 - partes[::-1].index("dados")
+        alternativo = RAIZ.joinpath("dados", *partes[i + 1:])
+        if alternativo.exists():
+            return alternativo
+    return caminho
+
+
 def hash_url(url: str) -> str:
     """Mesma função do curador-noturno: o id do post é o url_hash de lá."""
     return hashlib.sha256(url.strip().lower().encode()).hexdigest()[:32]

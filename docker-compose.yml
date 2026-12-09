@@ -1,0 +1,31 @@
+# docker compose up -d --build   (guia completo no README, "Rodando em container")
+services:
+  postador:
+    build: .
+    image: postador:local
+    container_name: postador
+    restart: unless-stopped
+    # Mesmo usuário dono de dados/ e do banco do curador no host.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    env_file: .env
+    environment:
+      TZ: America/Sao_Paulo
+      WEBHOOK_HOST: 0.0.0.0          # dentro do container; o host só expõe em 127.0.0.1
+      CICLO_HORARIO: "${CICLO_HORARIO:-07:15}"
+      CURADOR_DB: /curador/curador.db
+    volumes:
+      - ./dados:/app/dados                       # fila, imagens (persistem fora do container)
+      - ./config:/app/config:ro                  # marca.local.yaml / calendario.local.yaml
+      # Pasta `dados` do curador-noturno. Sem :ro de propósito: o banco dele é
+      # WAL e o SQLite precisa do arquivo -shm mesmo para ler. O postador abre
+      # o banco em modo somente leitura (mode=ro) e nunca escreve nele.
+      - ${CURADOR_DIR:-/home/controlador/curador-noturno/dados}:/curador
+    ports:
+      # Só na máquina: o túnel (cloudflared / tailscale funnel) continua
+      # apontando para 127.0.0.1:8787, como antes.
+      - "127.0.0.1:${WEBHOOK_PORTA:-8787}:8787"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

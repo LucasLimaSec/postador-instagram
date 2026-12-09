@@ -2,7 +2,8 @@
 
 Como funciona, decisões de design e onde diverge do plano original: `README.md`.
 
-- Python 3.10+, roda no i3 do homelab ao lado do curador-noturno (mesmo usuário, systemd).
+- Python 3.10+, roda no I5 do homelab (192.168.10.10) ao lado do curador-noturno, em container
+  (`docker-compose.yml`: `servir` com o ciclo diário em `CICLO_HORARIO`); systemd ainda é alternativa.
 - Toda troca de status passa por `postador/fila/cliente.py::mudar_status` (compare-and-swap);
   transições permitidas só em `postador/fila/tipos.py`. Nunca apague linhas da fila.
 - O publicador (`postador/publicador/`) é o único módulo que muda entre Fase 1 (humano) e Fase 2 (Graph API).

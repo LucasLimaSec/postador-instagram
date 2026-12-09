@@ -12,6 +12,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
+# O container roda com o PUID do host, não como root. Se o clone no host
+# tiver permissão restrita (umask 077, pasta 700), o COPY leva isso junto e
+# o Python não lê o código: "No module named postador.cli".
+RUN chmod -R a+rX /app
 
 ENV PYTHONUNBUFFERED=1 \
     TZ=America/Sao_Paulo \

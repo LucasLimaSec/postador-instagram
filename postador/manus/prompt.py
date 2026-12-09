@@ -222,6 +222,95 @@ def montar_post(marca: dict, post) -> tuple[str, dict]:
             SCHEMA_SAIDA)
 
 
+# ------------------------------------------------- edição de imagem
+
+TEMPLATE_EDICAO = """\
+Você é o designer de um perfil de Instagram. Edite {qual} conforme o
+PEDIDO abaixo.
+
+PEDIDO: {pedido}
+
+{contexto}
+Regras:
+   - Anexei {anexos}, nesta ordem: {nomes}. Devolva {editadas}, na
+     mesma ordem, uma para cada anexo
+   - Mude só o que o pedido manda; o resto (textos, cores, fontes, layout,
+     assinatura) continua igual ao original
+   - {tamanho}
+   - Texto novo em português do Brasil, legível em mobile e com a
+     ortografia conferida
+{extras}   - Salve cada imagem editada como arquivo, com os nomes {saida},
+     e anexe todas na resposta final
+
+Não faça perguntas: se o pedido for ambíguo, siga a interpretação mais
+provável.
+"""
+
+SCHEMA_EDICAO = {
+    "type": "object",
+    "properties": {
+        "nomes_arquivos_slides": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Os arquivos das imagens editadas, na mesma ordem dos anexos.",
+        },
+        "resumo": {
+            "type": "string",
+            "description": "O que foi mudado, em uma frase curta.",
+        },
+    },
+    "required": ["nomes_arquivos_slides", "resumo"],
+    "additionalProperties": False,
+}
+
+
+def nomes_saida_edicao(n: int) -> list[str]:
+    return [f"editada-{i:02d}.png" for i in range(1, n + 1)]
+
+
+def montar_edicao(marca: dict, *, pedido: str, nomes: list[str], post=None,
+                  slides: list[int] | None = None, total: int = 1) -> str:
+    """Prompt da edição. Com `post`, a imagem é de um post (mantém o 4:5 e
+    o template da marca); sem, é uma imagem avulsa (mantém a proporção)."""
+    n = len(nomes)
+    contexto, extras = "", ""
+    if post is not None:
+        formato = post["formato"] if "formato" in post.keys() else "imagem"
+        if formato == "carrossel" and total > 1:
+            if n == total:
+                contexto = (f"As imagens são os {total} slides de um carrossel, em ordem: "
+                            "mantenha o mesmo visual em todos.\n")
+            else:
+                pos = ", ".join(str(i) for i in slides or [])
+                contexto = (f"A imagem anexada é o slide {pos} de um carrossel de {total}: "
+                            "mantenha o visual dos outros slides (mesmo template e número "
+                            "do slide).\n")
+        elif formato == "reels":
+            contexto = "A imagem é a capa de um Reels.\n"
+        if post["titulo"]:
+            contexto += f"Tema do post: {post['titulo'].strip()[:200]}\n"
+        tamanho = (f"Tamanho: {LARGURA_IMAGEM}x{ALTURA_IMAGEM} px (retrato 4:5), igual ao "
+                   "original")
+        p = plano(marca) if post["origem"] == "calendario" else marca
+        extras = ("   - Margem de segurança de ~70 px nas laterais (a grade do perfil "
+                  "corta as bordas)\n"
+                  f"   - Template da marca, para consulta: "
+                  f"{' '.join(str(p['descricao_template']).split())}\n")
+    else:
+        tamanho = "Mantenha a proporção e o tamanho da imagem original"
+    return TEMPLATE_EDICAO.format(
+        qual=f"as {n} imagens anexadas" if n > 1 else "a imagem anexada",
+        anexos=f"{n} imagens" if n > 1 else "1 imagem",
+        editadas=f"{n} imagens editadas" if n > 1 else "1 imagem editada",
+        pedido=" ".join(pedido.split()),
+        contexto=contexto,
+        nomes=", ".join(nomes),
+        tamanho=tamanho,
+        extras=extras,
+        saida=", ".join(nomes_saida_edicao(n)),
+    )
+
+
 def carregar_marca(caminho: Path | None = None) -> dict:
     """O marca.local.yaml vale por cima do padrão, chave a chave: o que você
     não definiu lá (blocos novos, como `plano` e `calendario`) vem do

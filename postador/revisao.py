@@ -7,11 +7,16 @@ Cada post chega em duas mensagens (três no Reels):
      calendário, o dia de postar e o formato. Carrossel chega como álbum;
   1b. Reels: o roteiro para gravar;
   2. a legenda, em texto puro — segurar e copiar cola exatamente o que vai
-     para o Instagram — com os botões:  ✅ Postei · ✏️ Editar · 🗑 Descartar
+     para o Instagram — com os botões:  ✅ Postei · ✏️ Legenda · 🎨 Imagem · 🗑 Descartar
 
 Editar: toque em ✏️ e responda com a legenda nova, ou simplesmente
 *responda* a qualquer mensagem do post com o texto novo. A legenda é
 reenviada já corrigida, sem voltar à Manus.
+
+Imagem: toque em 🎨, escolha todas ou um slide e responda com o pedido
+("fundo azul-escuro", "título maior"). Atalho: responda a um slide do álbum
+com `/imagem pedido`. A Manus edita e o pacote volta inteiro para o chat
+(veja edicao.py). Foto mandada ao bot com o pedido na legenda volta editada.
 
 O bot só obedece ao chat configurado em TELEGRAM_CHAT_ID.
 """
@@ -34,6 +39,7 @@ CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 IMAGEM_COMO = os.environ.get("TELEGRAM_IMAGEM_COMO", "documento").strip()
 LIMITE_LEGENDA_TG = 1024  # legenda de foto/documento no Telegram
 LIMITE_TEXTO_TG = 4096
+MAX_BOTOES_SLIDE = 10
 
 
 class ErroTelegram(RuntimeError):
@@ -83,7 +89,8 @@ def _teclado(post_id: str, confirmar_descarte: bool = False) -> str:
     else:
         botoes = [
             [{"text": "✅ Postei", "callback_data": f"ok:{post_id}"},
-             {"text": "✏️ Editar", "callback_data": f"ed:{post_id}"}],
+             {"text": "✏️ Legenda", "callback_data": f"ed:{post_id}"},
+             {"text": "🎨 Imagem", "callback_data": f"im:{post_id}"}],
             [{"text": "🗑 Descartar", "callback_data": f"rm?:{post_id}"},
              {"text": "🔁 Reenviar", "callback_data": f"re:{post_id}"}],
         ]
@@ -215,8 +222,49 @@ def _enviar_album(con, post_id: str, caminhos: list[Path], legenda_tg: str) -> N
     finally:
         for f in abertos:
             f.close()
-    for m in msgs if isinstance(msgs, list) else []:
-        fila.registrar_mensagem(con, CHAT_ID, m["message_id"], post_id, "imagem")
+    # Cada slide guarda a posição: responder a um deles com /imagem edita só ele.
+    for i, m in enumerate(msgs if isinstance(msgs, list) else [], 1):
+        fila.registrar_mensagem(con, CHAT_ID, m["message_id"], post_id, f"slide:{i}")
+
+
+def enviar_avulsa(con, edicao_id: int, caminhos: list[str], texto: str) -> bool:
+    """Resultado de uma edição avulsa. As mensagens ficam ligadas à edição
+    (`avulsa:<id>`): responder a elas com outro pedido edita de novo."""
+    if not configurado():
+        print(f"{texto}\n  {caminhos}")
+        return False
+    ref = f"avulsa:{edicao_id}"
+    try:
+        if len(caminhos) > 1:
+            _enviar_album(con, ref, [Path(c) for c in caminhos], escape(texto)[:LIMITE_LEGENDA_TG])
+        else:
+            caminho = Path(caminhos[0])
+            with caminho.open("rb") as f:
+                msg = _api("sendDocument", chat_id=CHAT_ID, caption=texto[:LIMITE_LEGENDA_TG],
+                           files={"document": (caminho.name, f)}, timeout_http=120)
+            fila.registrar_mensagem(con, CHAT_ID, msg["message_id"], ref, "imagem")
+    except (ErroTelegram, OSError) as e:
+        print(f"! edição avulsa {edicao_id}: envio falhou: {e}")
+        return False
+    return True
+
+
+def _baixar_do_telegram(file_id: str, nome: str) -> Path:
+    """Baixa um arquivo que você mandou no chat (getFile, até 20 MB)."""
+    from .captura import PASTA_IMAGENS
+    info = _api("getFile", file_id=file_id)
+    ext = Path(info.get("file_path", "")).suffix.lower() or ".jpg"
+    pasta = PASTA_IMAGENS / "avulsas"
+    pasta.mkdir(parents=True, exist_ok=True)
+    destino = pasta / f"{nome}{ext}"
+    try:
+        r = requests.get(f"https://api.telegram.org/file/bot{TOKEN}/{info['file_path']}",
+                         timeout=120)
+        r.raise_for_status()
+    except requests.RequestException as e:
+        raise ErroTelegram(f"download do arquivo falhou: {type(e).__name__}") from None
+    destino.write_bytes(r.content)
+    return destino
 
 
 def _enviar_legenda(con, post_id: str, legenda: str) -> int:
@@ -267,12 +315,17 @@ def _callback(con, cq: dict, marca: dict) -> None:
         if not _do_chat_certo(msg.get("chat")):
             resposta = "chat não autorizado"
             return
-        acao, _, post_id = (cq.get("data") or "").partition(":")
+        acao, _, resto = (cq.get("data") or "").partition(":")
+        post_id, _, extra = resto.partition(":")
         post = fila.pegar(con, post_id)
         if not post:
             resposta = "post não encontrado"
             return
         mid = msg["message_id"]
+
+        if acao in ("im", "is"):
+            resposta = _callback_imagem(con, post, acao, extra)
+            return
 
         if post["status"] != Status.AGUARDANDO_REVISAO.value and acao != "re":
             resposta = f"já está {post['status']}"
@@ -322,10 +375,159 @@ def _callback(con, cq: dict, marca: dict) -> None:
             pass
 
 
+def _callback_imagem(con, post, acao: str, extra: str) -> str:
+    """🎨 Imagem: com uma imagem só, já pede o que mudar; no carrossel,
+    pergunta antes se é para todas ou para um slide."""
+    from . import edicao
+    pid = post["id"]
+    if post["status"] != Status.AGUARDANDO_REVISAO.value:
+        return f"já está {post['status']}"
+    andamento = fila.edicao_em_andamento(con, pid)
+    if andamento:
+        return "já tem uma edição rodando neste post"
+    total = len(_caminhos_imagens(post))
+
+    if acao == "im" and total > 1:
+        numeros = [{"text": str(i), "callback_data": f"is:{pid}:{i}"}
+                   for i in range(1, min(total, MAX_BOTOES_SLIDE) + 1)]
+        linhas = [[{"text": f"Todas as {total}", "callback_data": f"is:{pid}:todas"}]]
+        linhas += [numeros[i:i + 5] for i in range(0, len(numeros), 5)]
+        _api("sendMessage", chat_id=CHAT_ID,
+             text=f"🎨 Qual imagem mudar? (post {pid[:8]})\n"
+                  "Atalho: responda a um slide do álbum com /imagem e o pedido.",
+             reply_markup=json.dumps({"inline_keyboard": linhas}))
+        return "escolha a imagem"
+
+    alvo = "todas" if acao == "im" or extra == "todas" else extra
+    if alvo != "todas" and not (alvo.isdigit() and 1 <= int(alvo) <= total):
+        return "slide inválido"
+    slides = list(range(1, total + 1)) if alvo == "todas" else [int(alvo)]
+    pedido = _api(
+        "sendMessage", chat_id=CHAT_ID,
+        text=f"🎨 Responda ESTA mensagem dizendo o que mudar em "
+             f"{edicao.descrever_alvo(slides, total)} (post {pid[:8]}).",
+        reply_markup='{"force_reply": true, "input_field_placeholder": "o que mudar na imagem"}',
+    )
+    fila.registrar_mensagem(con, CHAT_ID, pedido["message_id"], pid, f"pedido_imagem:{alvo}")
+    return "mande o pedido"
+
+
+def _editar_imagem(con, marca: dict, post, pedido: str, slides: list[int] | None) -> None:
+    from . import edicao
+    from .manus import cliente as manus
+    if post is None:
+        avisar("⚠️ Post não encontrado.")
+        return
+    try:
+        edicao.pedir(con, marca, post, pedido, slides)
+    except edicao.ErroEdicao as e:
+        avisar(f"⚠️ {e}")
+        return
+    except manus.ErroManus as e:
+        avisar(f"⚠️ A Manus recusou a edição ({e}). Tente de novo daqui a pouco.")
+        return
+    total = len(_caminhos_imagens(post))
+    alvo = edicao.descrever_alvo(slides or list(range(1, total + 1)), total)
+    avisar(f"🎨 Pedido na Manus: {alvo} do post {post['id'][:8]}. "
+           "O post volta aqui com a imagem nova quando ficar pronto (alguns minutos).")
+
+
+def _editar_avulsa(con, marca: dict, caminhos: list[str], pedido: str) -> None:
+    from . import edicao
+    from .manus import cliente as manus
+    try:
+        edicao.pedir_avulsa(con, marca, caminhos, pedido)
+    except edicao.ErroEdicao as e:
+        avisar(f"⚠️ {e}")
+        return
+    except manus.ErroManus as e:
+        avisar(f"⚠️ A Manus recusou a edição ({e}). Tente de novo daqui a pouco.")
+        return
+    avisar("🎨 Pedido na Manus. A imagem editada chega aqui quando ficar pronta.")
+
+
+def _foto_da_mensagem(msg: dict) -> tuple[str, str] | None:
+    """(file_id, file_unique_id) da foto ou do documento de imagem."""
+    if msg.get("photo"):
+        maior = msg["photo"][-1]
+        return maior["file_id"], maior.get("file_unique_id", maior["file_id"][:16])
+    doc = msg.get("document") or {}
+    if (doc.get("mime_type") or "").startswith("image/"):
+        return doc["file_id"], doc.get("file_unique_id", doc["file_id"][:16])
+    return None
+
+
+def _slides_do_comando(texto: str) -> tuple[list[int] | None, str]:
+    """`2 pedido`, `2,4 pedido`, `todas pedido` ou só `pedido`."""
+    primeiro, _, resto = texto.partition(" ")
+    if primeiro.lower() in ("todas", "todos"):
+        return None, resto.strip()
+    partes = primeiro.split(",")
+    if all(p.isdigit() for p in partes) and resto.strip():
+        return [int(p) for p in partes], resto.strip()
+    return None, texto
+
+
+def _comando_imagem(con, msg: dict, texto: str, marca: dict) -> None:
+    """/imagem pedido — respondendo a uma mensagem do post (um slide do
+    álbum edita só ele; outra mensagem edita todas) ou a uma imagem avulsa
+    editada. Sem resposta: /imagem <id> [slide] pedido."""
+    corpo = texto.split(None, 1)[1].strip() if len(texto.split(None, 1)) > 1 else ""
+    alvo = msg.get("reply_to_message")
+    ref = fila.post_da_mensagem(con, CHAT_ID, alvo["message_id"]) if alvo else None
+    if ref:
+        if ref["post_id"].startswith("avulsa:"):
+            _editar_de_avulsa(con, marca, ref["post_id"], corpo)
+            return
+        post = fila.pegar(con, ref["post_id"])
+        slides, pedido = _slides_do_comando(corpo)
+        if slides is None and ref["tipo"].startswith("slide:"):
+            slides = [int(ref["tipo"].split(":", 1)[1])]
+        _editar_imagem(con, marca, post, pedido, slides)
+        return
+
+    pid, _, resto = corpo.partition(" ")
+    post = fila.resolver_id(con, pid) if pid else None
+    if not post:
+        avisar("🎨 Como editar imagem:\n"
+               "• toque em 🎨 Imagem embaixo da legenda do post;\n"
+               "• ou responda a um slide do álbum com /imagem e o pedido;\n"
+               "• ou /imagem <id do post> [slide] pedido;\n"
+               "• ou mande uma foto com o pedido na legenda.")
+        return
+    slides, pedido = _slides_do_comando(resto.strip())
+    _editar_imagem(con, marca, post, pedido, slides)
+
+
+def _editar_de_avulsa(con, marca: dict, ref: str, pedido: str) -> None:
+    ed = fila.pegar_edicao(con, int(ref.split(":", 1)[1]))
+    if not ed or not ed["resultado"]:
+        avisar("⚠️ Não achei essa imagem editada.")
+        return
+    _editar_avulsa(con, marca, json.loads(ed["resultado"]), pedido)
+
+
 def _mensagem(con, msg: dict, marca: dict) -> None:
     if not _do_chat_certo(msg.get("chat")):
         return
     texto = (msg.get("text") or "").strip()
+
+    foto = _foto_da_mensagem(msg)
+    if foto:
+        pedido = (msg.get("caption") or "").strip()
+        if pedido.startswith("/imagem"):
+            pedido = pedido[len("/imagem"):].strip()
+        if not pedido:
+            avisar("🎨 Mande a foto de novo com o pedido na legenda "
+                   "(ex.: \"troque o fundo por azul-escuro\").")
+            return
+        try:
+            caminho = _baixar_do_telegram(foto[0], f"tg-{foto[1]}")
+        except ErroTelegram as e:
+            avisar(f"⚠️ Não consegui baixar a foto: {e}")
+            return
+        _editar_avulsa(con, marca, [str(caminho)], pedido)
+        return
 
     if texto.startswith("/fila"):
         stats = fila.estatisticas(con)
@@ -345,6 +547,10 @@ def _mensagem(con, msg: dict, marca: dict) -> None:
             enviar_pacote(con, p)
         return
 
+    if texto.startswith("/imagem"):
+        _comando_imagem(con, msg, texto, marca)
+        return
+
     alvo = msg.get("reply_to_message")
     if not alvo or not texto:
         return
@@ -352,6 +558,14 @@ def _mensagem(con, msg: dict, marca: dict) -> None:
     if not ref:
         return
     post_id = ref["post_id"]
+    if post_id.startswith("avulsa:"):
+        _editar_de_avulsa(con, marca, post_id, texto)
+        return
+    if ref["tipo"].startswith("pedido_imagem:"):
+        alvo_img = ref["tipo"].split(":", 1)[1]
+        _editar_imagem(con, marca, fila.pegar(con, post_id), texto,
+                       None if alvo_img == "todas" else [int(alvo_img)])
+        return
     avisos = "\n".join(checar_legenda(texto, marca)) or None
     if not fila.editar_legenda(con, post_id, texto, avisos):
         post = fila.pegar(con, post_id)

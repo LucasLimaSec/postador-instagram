@@ -11,7 +11,7 @@ Você posta pelo app; a máquina faz o resto.
 07:15  postador         lê as notícias entregues -> fila -> Manus (até 3/dia)
  ~min  Manus            gera legenda + imagem
        postador         captura na hora (webhook ou polling), normaliza a imagem
-       Telegram         imagem + legenda + [✅ Postei] [✏️ Editar] [🗑 Descartar]
+       Telegram         imagem + legenda + [✅ Postei] [✏️ Legenda] [🎨 Imagem] [🗑 Descartar]
 ```
 
 Foi feito para rodar ao lado do
@@ -193,13 +193,47 @@ Cada post chega em duas mensagens:
 | Botão | Efeito |
 |---|---|
 | ✅ Postei | você já postou pelo app: o post vira `postada` com data e hora |
-| ✏️ Editar | o bot pede a legenda nova; responda com o texto completo |
+| ✏️ Legenda | o bot pede a legenda nova; responda com o texto completo |
+| 🎨 Imagem | pede à Manus para mudar a arte (veja abaixo) |
 | 🗑 Descartar | pede confirmação e vira `descartada` (dá para reabrir pela CLI) |
 | 🔁 Reenviar | manda o pacote de novo |
 
 **Atalho de edição:** responda a *qualquer* mensagem do post com o texto novo.
 A legenda é trocada e reenviada já corrigida, sem voltar à Manus — a IA acerta
 a maior parte, e os ajustes não custam crédito.
+
+### Editar a imagem por pedido
+
+Quando a arte quase serviu, descreva o que mudar em vez de descartar:
+
+1. Toque em **🎨 Imagem**. No carrossel, o bot pergunta se é para **todas**
+   ou para **um slide** (1, 2, 3...); com imagem única, vai direto.
+2. Responda à mensagem do bot com o pedido: *"troque o fundo por
+   azul-escuro"*, *"aumente o título"*, *"tire o cadeado do canto"*.
+3. A Manus recebe só as imagens escolhidas, com o pedido e as regras do
+   post (4:5, margem lateral, template da marca). Quando ela termina,
+   as novas entram no lugar das antigas e **o pacote inteiro chega de novo**
+   (álbum + legenda com os botões), pronto para postar.
+
+Atalhos:
+
+| Como | Edita |
+|---|---|
+| responder a **um slide do álbum** com `/imagem pedido` | só aquele slide |
+| responder à legenda (ou outra mensagem do post) com `/imagem pedido` | todas |
+| `/imagem <id> [2 ou 2,4 ou todas] pedido` | o que você indicar |
+| mandar uma **foto** ao bot com o pedido na legenda | a foto (imagem avulsa) |
+| responder à imagem avulsa editada com outro pedido | ajusta de novo |
+
+- Cada edição é uma tarefa na Manus e **gasta crédito**. Uma por vez em
+  cada post; a segunda espera a primeira.
+- Edição que falha (a Manus devolveu menos imagens, erro, mais de 3 h
+  rodando) não tenta sozinha: o chat recebe o motivo e você manda de novo.
+- O post continua `aguardando_revisao` durante a edição; as imagens antigas
+  ficam em `dados/imagens/` (nada é apagado). `edicoes` na CLI lista o
+  histórico.
+- Imagem avulsa mantém a proporção que você mandou (não é recortada para 4:5).
+- Sem webhook, o resultado é buscado a cada `EDICAO_POLL_MIN` minutos (2).
 
 Comandos no chat (o bot só obedece ao chat de `TELEGRAM_CHAT_ID`):
 
@@ -208,6 +242,7 @@ Comandos no chat (o bot só obedece ao chat de `TELEGRAM_CHAT_ID`):
 | `/fila` | contagem por status |
 | `/pendentes` | reenvia tudo que espera revisão |
 | `/agenda` | próximos posts do calendário, com data e situação |
+| `/imagem ...` | edita a imagem de um post ou de uma foto (veja acima) |
 | `/post formato \| tema \| gancho [\| data] [\| fatos: ...]` | cria um post do calendário na hora |
 
 ```
@@ -504,6 +539,8 @@ Todos como `python3 -m postador.cli <comando>`, dentro da pasta do projeto.
 | `ver-prompt <id>` | o prompt exato que vai para a Manus |
 | `reprocessar <id>` | `falha` → `nova` (depois de corrigir a causa) |
 | `reabrir <id>` | `descartada` → `aguardando_revisao` |
+| `editar-imagem <id> "pedido" [--slides 2,4]` | o mesmo que o 🎨 do Telegram (o resultado chega no chat) |
+| `edicoes [--limite N]` | últimas edições de imagem, com status e erro |
 
 ---
 
@@ -523,6 +560,7 @@ Todos como `python3 -m postador.cli <comando>`, dentro da pasta do projeto.
 | `TELEGRAM_IMAGEM_COMO` | `documento` | `documento` (qualidade original) ou `foto` (comprimida) |
 | `TELEGRAM_LONG_POLL` | `25` | segundos do long polling do bot |
 | `MANUTENCAO_MIN` | `15` | intervalo do polling de segurança |
+| `EDICAO_POLL_MIN` | `2` | intervalo do polling das edições de imagem em andamento (só consulta a Manus se houver alguma) |
 | `PUBLICADOR` | `humano` | `humano` (Fase 1) ou `graph_api` (Fase 2, ainda stub) |
 
 As variáveis de bucket e da Meta já estão no `.env.example` para a Fase 2 e
@@ -563,6 +601,7 @@ vale por cima do padrão, chave a chave (o que faltar nela vem do padrão) —
 │   ├── webhook.py          # Módulo 3: servidor HTTP + verificação de assinatura
 │   ├── captura.py          # Módulo 3: baixa e normaliza imagem, confere legenda
 │   ├── revisao.py          # Módulo 4: bot do Telegram
+│   ├── edicao.py           # Módulo 4b: edição de imagem por pedido (Manus)
 │   ├── fila/
 │   │   ├── tipos.py        # status e transições permitidas
 │   │   └── cliente.py      # CRUD + troca de status atômica

@@ -124,10 +124,14 @@ def _parar_silencioso(task_id: str | None) -> None:
 
 # ------------------------------------------------------------------ imagem
 
-def _salvar_imagem(post_id: str, anexo: manus.Anexo) -> tuple[Path, list[str]]:
+def _salvar_imagem(post_id: str, anexo: manus.Anexo, *,
+                   normalizar: bool = True) -> tuple[Path, list[str]]:
     """Baixa e normaliza para JPEG 1080x1350 (retrato 4:5) — formato que a
     Graph API aceita. Feito desde a Fase 1, a migração não precisa reprocessar nada.
-    Sem Pillow, guarda o arquivo como veio e avisa o revisor."""
+    Sem Pillow, guarda o arquivo como veio e avisa o revisor.
+
+    `normalizar=False` (imagem avulsa editada no chat): só baixa, sem mexer
+    na proporção que você mandou."""
     PASTA_IMAGENS.mkdir(parents=True, exist_ok=True)
     ext = Path(anexo.nome).suffix.lower() or ".png"
     if ext not in manus.EXTENSOES_IMAGEM:
@@ -136,6 +140,8 @@ def _salvar_imagem(post_id: str, anexo: manus.Anexo) -> tuple[Path, list[str]]:
     temporario = original.with_suffix(original.suffix + f".{os.getpid()}.tmp")
     manus.baixar(anexo.url, temporario)
     os.replace(temporario, original)
+    if not normalizar:
+        return original, []
 
     try:
         from PIL import Image

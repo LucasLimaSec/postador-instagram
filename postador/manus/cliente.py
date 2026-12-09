@@ -17,7 +17,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlparse
 
 import requests
@@ -81,10 +81,31 @@ def _retry_after(r: requests.Response) -> float | None:
 
 # --------------------------------------------------------------- tarefas
 
+MIME_IMAGEM = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+               ".webp": "image/webp"}
+
+
+def _parte_arquivo(caminho) -> dict:
+    """Arquivo embutido na mensagem como data URI (`file_data`, até 20 MB
+    cada). Uma arte 1080x1350 em JPEG tem algumas centenas de KB, então não
+    precisa do passo extra do file.upload."""
+    caminho = Path(caminho)
+    mime = MIME_IMAGEM.get(caminho.suffix.lower(), "application/octet-stream")
+    dados = base64.b64encode(caminho.read_bytes()).decode()
+    return {"type": "file", "file_data": f"data:{mime};base64,{dados}",
+            "filename": caminho.name, "mime_type": mime}
+
+
 def criar_tarefa(texto: str, *, schema: dict | None = None,
-                 titulo: str | None = None, locale: str | None = None) -> dict:
+                 titulo: str | None = None, locale: str | None = None,
+                 arquivos: list | None = None) -> dict:
+    """`arquivos`: caminhos locais anexados à mensagem (ex.: as imagens a
+    editar), na ordem dada."""
+    conteudo = texto
+    if arquivos:
+        conteudo = [{"type": "text", "text": texto}] + [_parte_arquivo(a) for a in arquivos]
     corpo = {
-        "message": {"content": texto},
+        "message": {"content": conteudo},
         "interactive_mode": False,  # sem perguntas: segue com o que tem
         "hide_in_task_list": False,
     }
@@ -145,6 +166,7 @@ class Resultado:
     nome_imagem: str = ""
     nomes_slides: list[str] = field(default_factory=list)
     roteiro: str = ""
+    resumo: str = ""             # edição de imagem: o que a Manus mudou
     anexos: list[Anexo] = field(default_factory=list)
     erro: str = ""
     estruturado_ok: bool = False
@@ -255,6 +277,7 @@ def _aplicar_estruturado(res: Resultado, estruturado: dict | None) -> None:
         res.nomes_slides = [str(n).strip() for n in valor.get("nomes_arquivos_slides") or []
                             if str(n).strip()]
         res.roteiro = (valor.get("roteiro") or "").strip()
+        res.resumo = (valor.get("resumo") or "").strip()
     elif estruturado.get("error"):
         res.erro = f"structured output: {estruturado['error']}"[:500]
 

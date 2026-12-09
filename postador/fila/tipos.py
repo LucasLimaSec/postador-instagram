@@ -16,7 +16,8 @@ class Status(str, Enum):
 
 
 TRANSICOES: dict[Status, set[Status]] = {
-    Status.NOVA: {Status.GERANDO},
+    # nova -> descartada: post do calendário cancelado antes de ir à Manus.
+    Status.NOVA: {Status.GERANDO, Status.DESCARTADA},
     Status.GERANDO: {
         Status.AGUARDANDO_REVISAO,  # captura concluída
         Status.NOVA,                # falhou, mas ainda tem tentativa
@@ -29,7 +30,9 @@ TRANSICOES: dict[Status, set[Status]] = {
     },
     # Saídas manuais pela CLI: nada é apagado, então tudo pode voltar.
     Status.FALHA: {Status.NOVA},
-    Status.DESCARTADA: {Status.AGUARDANDO_REVISAO},
+    # Sem imagem (cancelado antes da Manus) volta para nova; com imagem,
+    # volta para a revisão.
+    Status.DESCARTADA: {Status.AGUARDANDO_REVISAO, Status.NOVA},
     Status.POSTADA: set(),
     Status.POSTADA_VIA_API: set(),
 }

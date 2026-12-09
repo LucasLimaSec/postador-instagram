@@ -136,19 +136,15 @@ def cmd_entregar(args):
 
 
 def cmd_ciclo(args):
-    """O que o timer das 7h15 chama. Cada etapa é independente: se a Manus
-    estiver fora, ainda assim entrega o que já estava pronto."""
+    """O que o timer das 7h15 chama: (notícias, se ligadas) + recolher +
+    disparar o calendário que chegou na antecedência + entregar. Cada etapa
+    é independente: se a Manus estiver fora, ainda entrega o que já estava pronto."""
     con = _con(args)
     marca = prompt.carregar_marca()
 
-    if calendario.caminho_padrao().is_file():
-        print("== calendário ==")
-        try:
-            print(calendario.importar(con))
-        except (calendario.ErroCalendario, OSError) as e:  # não derruba o ciclo
-            print(f"! calendário não importado: {e}")
-
-    if CURADOR_DB:
+    # O calendário mora na fila e é editado pelo Telegram; o YAML só entra
+    # com `importar-calendario`, senão desfaria as edições do bot.
+    if CURADOR_DB and orquestrador.noticias_ativas(marca):
         print("== ingestão ==")
         try:
             print(ingestao.ingerir_curador(con, CURADOR_DB, horas=48,
@@ -404,9 +400,11 @@ def cmd_reabrir(args):
     """descartada -> aguardando_revisao, e reenvia no próximo ciclo."""
     con = _con(args)
     p = _post(con, args.id)
-    if fila.mudar_status(con, p["id"], Status.DESCARTADA, Status.AGUARDANDO_REVISAO,
+    destino = Status.AGUARDANDO_REVISAO if p["imagem_path"] else Status.NOVA
+    if fila.mudar_status(con, p["id"], Status.DESCARTADA, destino,
                          "reaberto (CLI)", enviado_revisao_em=None, publicador=None):
-        print("reaberto; rode `entregar` para mandar de novo")
+        print("reaberto; rode `entregar` para mandar de novo" if p["imagem_path"]
+              else "de volta ao calendário (`nova`)")
     else:
         print(f"✗ só posts `descartada` reabrem (este está {p['status']})")
 

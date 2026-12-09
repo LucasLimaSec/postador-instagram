@@ -1,14 +1,16 @@
-"""Calendário editorial — a segunda fonte da fila, ao lado das notícias.
+"""Calendário editorial — a fonte principal da fila (as notícias do
+curador ficam desligadas por padrão: `noticias: false` no marca.yaml).
 
-Os posts do plano de marketing (tema, formato, gancho e data) ficam em
-`config/calendario.yaml` (ou `config/calendario.local.yaml`, fora do git,
-que vale no lugar dele). `importar` grava cada item na fila como `nova`,
-com `origem='calendario'`; o orquestrador só dispara quando a data de
-postar chega perto (`calendario.antecedencia_dias` no marca.yaml).
+O calendário mora na fila (SQLite) e é montado e editado pelo Telegram:
+/calendario (vários posts de uma vez), /post (um), /editar, /cancelar,
+/agenda e /ver. O orquestrador só dispara quando a data de postar chega
+perto (`calendario.antecedencia_dias` no marca.yaml).
 
-Reimportar é seguro: o id é o hash de `calendario://<id>`. Enquanto o
-post não foi para a Manus, mudar data, gancho ou fatos no YAML atualiza a
-fila; depois disso, o YAML não mexe mais nele.
+`config/calendario.yaml` (ou `calendario.local.yaml`) continua servindo
+para carregar um plano inteiro de uma vez (`importar-calendario`). O
+ciclo não importa mais sozinho. Reimportar é seguro: o id é o hash de
+`calendario://<id>`; enquanto o post é `nova`, o YAML atualiza data, gancho
+e fatos — menos de post que você já editou pelo Telegram, que vale mais.
 """
 
 import hashlib
@@ -136,3 +138,98 @@ def de_comando(texto: str, hoje: date | None = None) -> dict:
     sufixo = hashlib.sha256(f"{tema}{gancho}".encode()).hexdigest()[:6]
     return {"id": f"tg-{carimbo}-{sufixo}", "data": data, "formato": formato,
             "pilar": None, "tema": tema, "gancho": gancho, "fatos": fatos}
+
+
+# ------------------------------------------------- montar e editar pelo bot
+
+USO_CALENDARIO = (
+    "Uso: /calendario e, nas linhas de baixo, um post por linha:\n"
+    "data | formato | tema | gancho [| fatos: ...]\n\n"
+    "Ex.:\n/calendario\n"
+    '05/01 | carrossel | Golpe do falso suporte | "Ninguém do banco pede para instalar app."\n'
+    "07/01 | reels | Meu setup | Esse é o lugar onde eu estudo. | fatos: uso Kali no notebook"
+)
+
+USO_EDITAR = (
+    "Uso: /editar <id> <campo> <valor>\n"
+    "campos: data, tema, gancho, fatos, formato, pilar\n"
+    "Ex.: /editar 1a2b3c4d data 12/01\n"
+    "     /editar 1a2b3c4d gancho Senha forte não precisa ser difícil.\n"
+    "O id são os 8 caracteres que aparecem na /agenda."
+)
+
+# Depois que o post foi para a Manus, só a data muda (é o lembrete de quando
+# postar); o resto já virou texto e arte — ajuste pelo ✏️ e pelo 🎨.
+STATUS_SO_DATA = {"gerando", "aguardando_revisao"}
+
+
+def de_linha(linha: str, hoje: date | None = None) -> dict:
+    """Uma linha do /calendario: `data | formato | tema | gancho [| fatos: ...]`.
+    A data é obrigatória (é um calendário)."""
+    hoje = hoje or date.today()
+    partes = [p.strip() for p in linha.split("|")]
+    if len(partes) < 4 or not all(partes[:4]):
+        raise ErroCalendario("faltam campos (data | formato | tema | gancho)")
+    try:
+        data = _data(partes[0], hoje)
+    except ValueError:
+        raise ErroCalendario(f"data inválida: {partes[0]!r}") from None
+    # Mesmo formato do /post, com a data no lugar dela.
+    return de_comando("/post " + " | ".join(partes[1:4] + [data] + partes[4:]), hoje)
+
+
+def de_lote(texto: str, hoje: date | None = None) -> tuple[list[dict], list[str]]:
+    """/calendario com várias linhas -> (itens válidos, erros por linha)."""
+    linhas = [l.strip() for l in texto.strip().splitlines()[1:] if l.strip()]
+    primeira = re.sub(r"^/calendario(@\w+)?", "", texto.strip().splitlines()[0]).strip()
+    if primeira:
+        linhas.insert(0, primeira)
+    itens, erros = [], []
+    for n, linha in enumerate(linhas, 1):
+        try:
+            item = de_linha(linha, hoje)
+            item["id"] += f"-{n}"   # várias linhas no mesmo segundo
+            itens.append(item)
+        except ErroCalendario as e:
+            erros.append(f"linha {n}: {str(e).splitlines()[0]}")
+    return itens, erros
+
+
+def valor_editado(campo: str, valor: str, hoje: date | None = None):
+    """Valida e normaliza o valor de um /editar."""
+    valor = valor.strip()
+    if campo not in fila.COLUNAS_EDITAVEIS:
+        raise ErroCalendario(f"campo {campo!r} não existe.\n\n{USO_EDITAR}")
+    if campo in ("fatos", "pilar"):
+        return valor or None   # vazio apaga
+    if not valor:
+        raise ErroCalendario(f"faltou o valor de {campo}.\n\n{USO_EDITAR}")
+    if campo == "data":
+        try:
+            return _data(valor, hoje or date.today())
+        except ValueError:
+            raise ErroCalendario(f"data inválida: {valor!r} (use 15/01, 15/01/2027, hoje ou amanhã)") from None
+    if campo == "formato":
+        if valor.lower() not in FORMATOS:
+            raise ErroCalendario(f"formato {valor!r} não existe (use {', '.join(FORMATOS)})")
+        return valor.lower()
+    if campo == "gancho":
+        return valor.strip("\"'“”")
+    return valor
+
+
+def editar(con, post, campo: str, valor: str, hoje: date | None = None):
+    """Aplica um /editar. Retorna o valor gravado; ErroCalendario com o motivo."""
+    if post["origem"] != "calendario":
+        raise ErroCalendario("Só posts do calendário são editados assim.")
+    novo = valor_editado(campo, valor, hoje)
+    status = post["status"]
+    if status != "nova" and not (campo == "data" and status in STATUS_SO_DATA):
+        if status in STATUS_SO_DATA:
+            raise ErroCalendario(
+                f"O post {post['id'][:8]} já foi para a Manus: agora só a data muda. "
+                "Ajuste a legenda com ✏️ e a arte com 🎨 quando ele chegar.")
+        raise ErroCalendario(f"O post {post['id'][:8]} já está {status}.")
+    if not fila.editar_calendario(con, post["id"], status, campo, novo):
+        raise ErroCalendario("O post mudou de situação agora há pouco; confira na /agenda.")
+    return novo

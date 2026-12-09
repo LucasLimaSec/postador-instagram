@@ -283,6 +283,18 @@ def _fechar_mensagem(message_id: int, texto: str) -> None:
         print(f"! não consegui editar a mensagem {message_id}: {e}")
 
 
+def _api_html(texto: str) -> None:
+    """Como `avisar`, mas em HTML (o id em <code> copia com um toque)."""
+    if not configurado():
+        print(texto)
+        return
+    try:
+        _api("sendMessage", chat_id=CHAT_ID, text=texto[:LIMITE_TEXTO_TG],
+             parse_mode="HTML", disable_web_page_preview=True)
+    except ErroTelegram as e:
+        print(f"! aviso não enviado: {e}")
+
+
 def avisar(texto: str) -> None:
     """Aviso solto (falhas, resumo do ciclo). Nunca derruba quem chamou."""
     if not configurado():
@@ -540,6 +552,24 @@ def _mensagem(con, msg: dict, marca: dict) -> None:
     if texto.startswith("/agenda"):
         _comando_agenda(con)
         return
+    if texto.startswith("/calendario"):
+        _comando_calendario(con, texto, marca)
+        return
+    if texto.startswith("/editar"):
+        _comando_editar(con, texto, marca)
+        return
+    if texto.startswith("/cancelar"):
+        _comando_cancelar(con, texto)
+        return
+    if texto.startswith("/reativar"):
+        _comando_reativar(con, texto, marca)
+        return
+    if texto.startswith("/ver"):
+        _comando_ver(con, texto)
+        return
+    if texto.startswith(("/ajuda", "/start", "/help")):
+        avisar(AJUDA)
+        return
     if texto.startswith("/pendentes"):
         pendentes = fila.listar(con, Status.AGUARDANDO_REVISAO, limite=20)
         if not pendentes:
@@ -594,43 +624,189 @@ def _comando_post(con, texto: str, marca: dict) -> None:
         return
     fila.inserir_calendario(con, item)
     post = fila.pegar(con, fila.hash_url(f"calendario://{item['id']}"))
-    d = date.fromisoformat(item["data"])
-    resumo = (f"📅 {item['formato']} criado · {post['id'][:8]} · postar "
-              f"{DIAS[d.weekday()]} {d.strftime('%d/%m')}\n{item['tema']}")
+    resumo = f"📅 {item['formato']} criado · {post['id'][:8]} · postar {_dia(item['data'])}\n{item['tema']}"
+    avisar(f"{resumo}\n{_talvez_disparar(con, marca, post)}")
+
+
+def _dia(data_iso: str) -> str:
+    d = date.fromisoformat(data_iso)
+    return f"{DIAS[d.weekday()]} {d.strftime('%d/%m')}"
+
+
+def _talvez_disparar(con, marca: dict, post) -> str:
+    """Se a data já está dentro da antecedência, manda para a Manus agora
+    (sob demanda, sem esperar o ciclo do dia seguinte). Retorna o que
+    aconteceu, numa linha, para o bot contar."""
+    from . import calendario, orquestrador  # evita import circular
+    from .manus import cliente as manus
 
     antecedencia = int((marca.get("calendario") or {}).get("antecedencia_dias", 2))
-    if item["data"] > fila.hoje_mais(antecedencia):
-        avisar(f"{resumo}\nVai para a Manus {antecedencia} dias antes da data.")
-        return
+    if post["status"] != Status.NOVA.value:
+        return ""
+    if post["agendado_para"] > fila.hoje_mais(antecedencia):
+        return f"Vai para a Manus {antecedencia} dias antes da data."
     if calendario.pendente(post):
-        avisar(f"{resumo}\n⚠️ Os fatos têm {calendario.PENDENTE}: não foi para a Manus.")
-        return
+        return (f"⚠️ Os fatos têm {calendario.PENDENTE}: não foi para a Manus. "
+                f"Complete com /editar {post['id'][:8]} fatos ...")
     if not manus.configurado():
-        avisar(f"{resumo}\n⚠️ MANUS_API_KEY ausente: sai no próximo ciclo.")
-        return
+        return "⚠️ MANUS_API_KEY ausente: sai no próximo ciclo."
     try:
         orquestrador.disparar_um(con, marca, post)
     except manus.ErroManus as e:
-        avisar(f"{resumo}\n⚠️ A Manus recusou ({e}). Tento de novo no próximo ciclo.")
+        return f"⚠️ A Manus recusou ({e}). Tento de novo no próximo ciclo."
+    return "Na Manus agora. Chega aqui para revisão quando ficar pronto."
+
+
+def _comando_calendario(con, texto: str, marca: dict) -> None:
+    """/calendario + um post por linha: monta várias datas de uma vez."""
+    from . import calendario
+    itens, erros = calendario.de_lote(texto)
+    if not itens and not erros:
+        avisar(calendario.USO_CALENDARIO)
         return
-    avisar(f"{resumo}\nNa Manus agora. Chega aqui para revisão quando ficar pronto.")
+    linhas = []
+    for item in sorted(itens, key=lambda i: i["data"]):
+        fila.inserir_calendario(con, item)
+        post = fila.pegar(con, fila.hash_url(f"calendario://{item['id']}"))
+        extra = _talvez_disparar(con, marca, post)
+        linhas.append(f"• {_dia(item['data'])} · {item['formato']} · {post['id'][:8]} · "
+                      f"{item['tema'][:50]}" + (f"\n  {extra}" if extra.startswith(("Na Manus", "⚠️")) else ""))
+    texto_saida = f"📅 {len(itens)} post(s) no calendário\n" + "\n".join(linhas)
+    if erros:
+        texto_saida += "\n\n⚠️ Não entraram:\n" + "\n".join(erros) + "\n\n" + calendario.USO_CALENDARIO
+    avisar(texto_saida)
+
+
+def _post_do_comando(con, ident: str):
+    post = fila.resolver_id(con, ident) if ident else None
+    if not post:
+        avisar(f"⚠️ Não achei o post {ident!r}. Use os 8 caracteres que aparecem na /agenda.")
+    return post
+
+
+def _comando_editar(con, texto: str, marca: dict) -> None:
+    """/editar <id> <campo> <valor>"""
+    from . import calendario
+    partes = texto.split(None, 3)
+    if len(partes) < 3:
+        avisar(calendario.USO_EDITAR)
+        return
+    post = _post_do_comando(con, partes[1])
+    if not post:
+        return
+    campo = partes[2].lower()
+    try:
+        novo = calendario.editar(con, post, campo, partes[3] if len(partes) > 3 else "")
+    except calendario.ErroCalendario as e:
+        avisar(f"⚠️ {e}")
+        return
+    post = fila.pegar(con, post["id"])
+    mostrado = _dia(novo) if campo == "data" else (novo or "(vazio)")
+    extra = _talvez_disparar(con, marca, post) if campo == "data" else ""
+    avisar(f"✏️ {post['id'][:8]}: {campo} → {mostrado}" + (f"\n{extra}" if extra else ""))
+
+
+def _comando_cancelar(con, texto: str) -> None:
+    """/cancelar <id> — tira do calendário um post que ainda não foi para a
+    Manus (nada é apagado: vira `descartada`, e /reativar desfaz)."""
+    partes = texto.split()
+    if len(partes) < 2:
+        avisar("Uso: /cancelar <id>  (o id está na /agenda)")
+        return
+    post = _post_do_comando(con, partes[1])
+    if not post:
+        return
+    if post["status"] == Status.NOVA.value:
+        if fila.mudar_status(con, post["id"], Status.NOVA, Status.DESCARTADA,
+                             "cancelado no Telegram"):
+            avisar(f"🗑 {post['id'][:8]} cancelado ({(post['titulo'] or '')[:60]}). "
+                   f"Desfazer: /reativar {post['id'][:8]}")
+            return
+    elif post["status"] == Status.AGUARDANDO_REVISAO.value:
+        avisar("Esse já está para revisão: use o 🗑 Descartar embaixo da legenda.")
+        return
+    avisar(f"⚠️ {post['id'][:8]} está {post['status']}: não dá para cancelar agora.")
+
+
+def _comando_reativar(con, texto: str, marca: dict) -> None:
+    partes = texto.split()
+    post = _post_do_comando(con, partes[1]) if len(partes) > 1 else None
+    if not post:
+        if len(partes) < 2:
+            avisar("Uso: /reativar <id>")
+        return
+    if post["status"] != Status.DESCARTADA.value:
+        avisar(f"{post['id'][:8]} está {post['status']}, não cancelado.")
+        return
+    destino = Status.AGUARDANDO_REVISAO if post["imagem_path"] else Status.NOVA
+    fila.mudar_status(con, post["id"], Status.DESCARTADA, destino, "reativado no Telegram",
+                      enviado_revisao_em=None)
+    post = fila.pegar(con, post["id"])
+    if destino == Status.AGUARDANDO_REVISAO:
+        enviar_pacote(con, post)
+        avisar(f"↩️ {post['id'][:8]} de volta para revisão.")
+        return
+    avisar(f"↩️ {post['id'][:8]} de volta ao calendário ({_dia(post['agendado_para'])}).\n"
+           f"{_talvez_disparar(con, marca, post)}")
+
+
+def _comando_ver(con, texto: str) -> None:
+    partes = texto.split()
+    if len(partes) < 2:
+        avisar("Uso: /ver <id>  (o id está na /agenda)")
+        return
+    post = _post_do_comando(con, partes[1])
+    if not post:
+        return
+    linhas = [f"📄 {post['id'][:8]} · {post['status']}"]
+    if post["origem"] == "calendario":
+        linhas += [f"postar: {_dia(post['agendado_para'])}", f"formato: {post['formato']}",
+                   f"tema: {post['titulo']}", f"gancho: {post['gancho']}",
+                   f"fatos: {post['fatos'] or '-'}", f"pilar: {post['pilar'] or '-'}"]
+    else:
+        linhas += [f"notícia: {post['titulo'] or post['fonte_link']}"]
+    if post["legenda"]:
+        linhas += ["", "legenda:", post["legenda"]]
+    avisar("\n".join(linhas))
+
+
+AJUDA = """\
+📅 Calendário
+/agenda — próximos posts, com o id de cada um
+/calendario — vários posts de uma vez, um por linha:
+  data | formato | tema | gancho [| fatos: ...]
+/post formato | tema | gancho [| data] [| fatos: ...] — um post
+/ver <id> — tudo de um post
+/editar <id> <campo> <valor> — campos: data, tema, gancho, fatos, formato, pilar
+/cancelar <id> · /reativar <id>
+
+🖼 Revisão
+✅ Postei · ✏️ Legenda · 🎨 Imagem · 🗑 Descartar · 🔁 Reenviar
+/imagem pedido (respondendo a um slide) — edita a arte
+/pendentes — reenvia o que espera revisão
+/fila — contagem por status"""
 
 
 def _comando_agenda(con) -> None:
     abertos = {Status.NOVA.value, Status.GERANDO.value, Status.AGUARDANDO_REVISAO.value}
     hoje = date.today().isoformat()
     linhas = []
-    for p in fila.listar_agenda(con, limite=200):
+    for p in fila.listar_agenda(con, limite=300):
+        if p["status"] == Status.DESCARTADA.value:
+            continue  # cancelado
         if p["status"] not in abertos and (p["agendado_para"] or "") < hoje:
             continue
-        d = date.fromisoformat(p["agendado_para"])
         rotulo = {"nova": "na fila", "gerando": "na Manus",
                   "aguardando_revisao": "para revisar"}.get(p["status"], p["status"])
-        linhas.append(f"{DIAS[d.weekday()]} {d.strftime('%d/%m')} · {p['formato']} · "
-                      f"{rotulo} · {(p['titulo'] or '')[:50]}")
-        if len(linhas) == 15:
+        linhas.append(f"{_dia(p['agendado_para'])} · {p['formato']} · {rotulo} · "
+                      f"<code>{p['id'][:8]}</code>\n   {escape((p['titulo'] or '')[:60])}")
+        if len(linhas) == 25:
             break
-    avisar("📅 Agenda\n" + "\n".join(linhas) if linhas else "Agenda vazia.")
+    if not linhas:
+        avisar("Agenda vazia. Monte com /calendario (veja /ajuda).")
+        return
+    _api_html("📅 Agenda\n" + "\n".join(linhas)
+              + "\n\n/ver id · /editar id campo valor · /cancelar id")
 
 
 def loop(con, marca: dict, parar: threading.Event | None = None) -> None:

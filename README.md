@@ -1,28 +1,28 @@
-# Postador — notícias de segurança → posts de Instagram
+# Postador — calendário editorial → posts de Instagram
 
-Automação de homelab que transforma o feed diário de notícias de
-cibersegurança em **posts de Instagram prontos para revisar**: a
-[Manus](https://manus.im) escreve a legenda e cria a arte 1080×1350 (retrato 4:5), e o
-pacote chega no seu **Telegram** com botões para aprovar, editar ou descartar.
-Você posta pelo app; a máquina faz o resto.
+Automação de homelab que transforma um **calendário de posts** (tema,
+formato, primeira frase e data) em **posts de Instagram prontos para
+revisar**: a [Manus](https://manus.im) escreve a legenda e cria a arte
+1080×1350 (retrato 4:5), e o pacote chega no seu **Telegram** com botões
+para aprovar, editar a legenda ou a arte, ou descartar. Você posta pelo app;
+a máquina faz o resto.
+
+Funciona **sob demanda**: você monta e edita o calendário pelo próprio
+Telegram (`/calendario`, `/editar`, `/cancelar`), e cada post vai para a
+Manus perto da data de postar.
 
 ```
-07:00  curador-noturno  digest de notícias no Telegram
-07:15  postador         lê as notícias entregues -> fila -> Manus (até 3/dia)
- ~min  Manus            gera legenda + imagem
-       postador         captura na hora (webhook ou polling), normaliza a imagem
-       Telegram         imagem + legenda + [✅ Postei] [✏️ Legenda] [🎨 Imagem] [🗑 Descartar]
+/calendario    você monta o mês no Telegram (um post por linha)
+07:15          postador manda à Manus o que vence nos próximos 2 dias
+ ~min          Manus gera legenda + imagem (ou carrossel, ou roteiro de Reels)
+               postador captura na hora (webhook ou polling), normaliza a imagem
+               Telegram: imagem + legenda + [✅ Postei] [✏️ Legenda] [🎨 Imagem] [🗑 Descartar]
 ```
 
-Foi feito para rodar ao lado do
-[curador-noturno](https://github.com/justAnormlaguy/curador-noturno), que já
-coleta, tria e resume as notícias. Mas a entrada é genérica: qualquer fonte
-que produza **link + resumo** serve (arquivo JSONL ou um comando na mão).
-
-Além das notícias, o postador roda um **calendário editorial**
-(`config/calendario.yaml`): posts autorais com data, formato (imagem,
-carrossel ou Reels) e a primeira frase já definidos. Veja
-[Calendário editorial](#calendário-editorial).
+Também sabe transformar notícias do
+[curador-noturno](https://github.com/justAnormlaguy/curador-noturno) em
+posts, mas isso vem **desligado** (`noticias: false` no `marca.yaml`). Veja
+[Fontes de notícias](#fontes-de-notícias-opcional).
 
 > **Fase atual:** revisão humana — nenhum post vai para o Instagram sem você.
 > **Fase futura:** publicação automática pela Graph API da Meta, plugada no
@@ -37,8 +37,8 @@ carrossel ou Reels) e a primeira frase já definidos. Veja
 - [Instalação](#instalação)
 - [Primeiro post](#primeiro-post)
 - [Revisão no Telegram](#revisão-no-telegram)
-- [Fontes de notícias](#fontes-de-notícias)
 - [Calendário editorial](#calendário-editorial)
+- [Fontes de notícias (opcional)](#fontes-de-notícias-opcional)
 - [Webhook da Manus (opcional, recomendado)](#webhook-da-manus-opcional-recomendado)
 - [Rodando em container (recomendado)](#rodando-em-container-recomendado)
 - [Rodando como serviço (systemd)](#rodando-como-serviço-systemd)
@@ -85,8 +85,8 @@ motivo (`postador.cli mostrar <id>`).
   Cada post consome créditos (1 tarefa = texto + imagem). Conta gratuita é
   forçada para o perfil `lite`.
 - **Bot do Telegram** — `@BotFather` → `/newbot`, e o id do seu chat.
-- **Uma fonte de notícias**: o banco do curador-noturno, um arquivo JSONL ou
-  notícias adicionadas na mão.
+- *Opcional:* uma fonte de notícias (o banco do curador-noturno ou um JSONL),
+  se for religar as notícias.
 - *Opcional:* um túnel HTTPS (Cloudflare Tunnel ou Tailscale Funnel) para o
   webhook. Sem ele, tudo funciona por polling.
 
@@ -240,33 +240,99 @@ Comandos no chat (o bot só obedece ao chat de `TELEGRAM_CHAT_ID`):
 
 | Comando | O que faz |
 |---|---|
+| `/ajuda` | lista os comandos |
 | `/fila` | contagem por status |
 | `/pendentes` | reenvia tudo que espera revisão |
-| `/agenda` | próximos posts do calendário, com data e situação |
 | `/imagem ...` | edita a imagem de um post ou de uma foto (veja acima) |
-| `/post formato \| tema \| gancho [\| data] [\| fatos: ...]` | cria um post do calendário na hora |
-
-```
-/post carrossel | Golpe do falso suporte | "Ninguém do banco pede para instalar app."
-/post reels | Meu setup de estudo | "Esse é o lugar onde eu estudo." | 20/12
-/post imagem | Dica de senha | "Senha forte não precisa ser difícil." | amanhã | fatos: use frases longas
-```
-
-Formato: `imagem`, `carrossel` ou `reels`. Data: `15/12`, `15/12/2026`,
-`hoje` ou `amanhã`. Sem data (ou com data dentro de
-`calendario.antecedencia_dias`), o post vai para a Manus na hora e chega
-para revisão como os outros; com data mais longe, espera igual aos do
-`calendario.yaml`. Esses posts não ficam no YAML, só na fila.
+| `/agenda`, `/calendario`, `/post`, `/ver`, `/editar`, `/cancelar`, `/reativar` | o calendário (veja [Calendário editorial](#calendário-editorial)) |
 
 ---
 
-## Fontes de notícias
+## Calendário editorial
 
-**curador-noturno** (padrão): aponte `CURADOR_DB` para o `dados/curador.db`
+Posts autorais (do plano de marketing). Cada post tem **data** (dia de
+postar), **formato** (`imagem`, `carrossel` ou `reels`), **tema**,
+**gancho** (a primeira frase exata da legenda) e, opcionalmente, **fatos**
+(o que a Manus pode afirmar sobre você — ela é proibida de inventar) e
+**pilar**. O calendário mora na fila e é montado e editado pelo Telegram.
+
+**Montar o mês** — `/calendario` e um post por linha
+(`data | formato | tema | gancho [| fatos: ...]`):
+
+```
+/calendario
+05/01 | carrossel | Golpe do falso suporte | "Ninguém do banco pede para instalar app."
+07/01 | reels | Meu setup de estudo | Esse é o lugar onde eu estudo. | fatos: uso Kali no notebook
+09/01 | imagem | Dica de senha | Senha forte não precisa ser difícil.
+```
+
+O bot responde com o id de cada post (8 caracteres). Linha com erro é
+apontada e as outras entram. Data: `15/01`, `15/01/2027`, `hoje` ou
+`amanhã` (`05/01` digitado em dezembro é o ano que vem).
+
+**Um post só:** `/post formato | tema | gancho [| data] [| fatos: ...]`.
+Sem data, vai para a Manus na hora (sob demanda).
+
+| Comando | O que faz |
+|---|---|
+| `/agenda` | próximos posts: data, formato, situação e id |
+| `/ver <id>` | tudo de um post (tema, gancho, fatos, legenda) |
+| `/editar <id> <campo> <valor>` | troca `data`, `tema`, `gancho`, `fatos`, `formato` ou `pilar` |
+| `/cancelar <id>` | tira do calendário (vira `descartada`; nada é apagado) |
+| `/reativar <id>` | desfaz o cancelamento |
+
+```
+/editar 1a2b3c4d data 12/01
+/editar 1a2b3c4d gancho Senha forte não precisa ser difícil.
+/editar 1a2b3c4d fatos sou formado em Engenharia de Software
+```
+
+- **Quando sai:** o post vai para a Manus `calendario.antecedencia_dias`
+  (padrão 2) antes da data — no ciclo diário das 7h15, ou na hora, se você
+  criar ou mudar a data de um post para dentro dessa janela. Chega no
+  Telegram com "📅 Postar seg 07/12"; data já passada aparece como
+  "atrasado!".
+- **Depois de ir para a Manus**, só a data muda pelo `/editar` (é o
+  lembrete de quando postar). Legenda e arte você ajusta com ✏️ e 🎨.
+- **Carrossel:** a Manus gera de `plano.slides_min` a `plano.slides_max`
+  slides 1080×1350 (`slide-01.png`...); todos chegam num álbum do Telegram.
+- **Reels:** a Manus não grava vídeo. Ela entrega o roteiro em cenas (com
+  fala e texto na tela), a legenda e a capa; o roteiro chega numa mensagem
+  própria antes da legenda.
+- **Voz:** o bloco `plano` do `marca.yaml` (autor, público, tom, chamada
+  final, template visual).
+- **Fato que só você sabe:** escreva `PREENCHA` nos `fatos`; o post não é
+  disparado até você completar com `/editar <id> fatos ...`.
+- Um aviso no Telegram aponta quando a legenda não começa pelo gancho.
+
+**Plano inteiro num arquivo** (opcional): `config/calendario.yaml` (ou
+`calendario.local.yaml`, fora do git) carrega vários posts de uma vez:
+
+```bash
+python3 -m postador.cli importar-calendario   # YAML -> fila
+python3 -m postador.cli agenda                # cada post, data e status
+```
+
+O ciclo **não** importa o YAML sozinho: o calendário vale o que está na
+fila. Reimportar é seguro (não duplica) e atualiza posts ainda não
+disparados — menos os que você editou pelo Telegram, que valem mais.
+
+---
+
+## Fontes de notícias (opcional)
+
+Desligadas por padrão: o postador trabalha pelo calendário. Para religar,
+ponha `noticias: true` no `config/marca.local.yaml`; aí o ciclo diário
+ingere as notícias e elas preenchem o que sobra, dentro de `posts_por_dia`
+e `noticias_por_semana`. Com elas desligadas, `ingerir`/`adicionar` ainda
+põem notícias na fila, mas só saem com `disparar --limite N`.
+
+**curador-noturno**: aponte `CURADOR_DB` para o `dados/curador.db`
 dele. O banco é aberto **só para leitura**. Entram os itens que foram para o
 digest (`status = 'entregue'`), coletados nas últimas 48 h e com nota ≥
 `nota_minima` do `marca.yaml`. Como o id do post é o mesmo hash de link do
-curador, ingerir de novo nunca duplica.
+curador, ingerir de novo nunca duplica. No container, descomente o volume
+do curador no `docker-compose.yml` e use `CURADOR_DB=/curador/curador.db`.
 
 **Arquivo JSONL** — uma notícia por linha; `titulo` e `nota` são opcionais:
 
@@ -283,42 +349,6 @@ python3 -m postador.cli ingerir --jsonl noticias.jsonl
 ```bash
 python3 -m postador.cli adicionar https://exemplo.com/noticia "Resumo da notícia." --titulo "Título"
 ```
-
----
-
-## Calendário editorial
-
-Para posts autorais (do plano de marketing), em vez de notícias. Cada item
-de `config/calendario.yaml` tem `id`, `data` (dia de postar), `formato`
-(`imagem`, `carrossel` ou `reels`), `pilar`, `tema`, `gancho` (a primeira
-frase exata da legenda) e `fatos` (o que a Manus pode afirmar — ela é
-proibida de inventar). Para editar sem conflitar no `git pull`, copie para
-`config/calendario.local.yaml`.
-
-```bash
-python3 -m postador.cli importar-calendario   # YAML -> fila (o `ciclo` também faz)
-python3 -m postador.cli agenda                # cada post, data e status
-```
-
-- **Quando sai:** o post vai para a Manus `calendario.antecedencia_dias`
-  (padrão 2) antes da data, e chega no Telegram com "📅 Postar seg 07/12".
-  Data já passada aparece como "atrasado!".
-- **Prioridade:** o calendário não tem teto e não conta nos tetos de
-  notícia (`posts_por_dia`, `noticias_por_semana`). As notícias preenchem
-  o que sobra.
-- **Carrossel:** a Manus gera de `plano.slides_min` a `plano.slides_max`
-  slides 1080×1350 (`slide-01.png`...); todos chegam num álbum do Telegram.
-- **Reels:** a Manus não grava vídeo. Ela entrega o roteiro em cenas (com
-  fala e texto na tela), a legenda e a capa; o roteiro chega numa mensagem
-  própria antes da legenda.
-- **Voz:** o bloco `plano` do `marca.yaml` (autor, público, tom, chamada
-  final, template visual) — diferente do tom das notícias.
-- **Corrigir antes de sair:** mude o YAML e importe de novo. Enquanto o
-  post está `nova`, data, gancho e fatos são atualizados; depois de ir
-  para a Manus, o YAML não mexe mais nele.
-- **Fato que só você sabe:** escreva `PREENCHA` nos `fatos`; o post não é
-  disparado até você completar (a `agenda` marca quais são).
-- Um aviso no Telegram aponta quando a legenda não começa pelo gancho.
 
 ---
 
@@ -500,7 +530,6 @@ o ciclo diário — não precisa mais do timer do systemd.
 | `.env` | variáveis do container (`env_file`) |
 | `dados/` (fila e imagens) | `/app/dados` |
 | `config/` (com os seus `*.local.yaml`) | `/app/config`, só leitura |
-| pasta `dados` do curador-noturno (`CURADOR_DIR`) | `/curador` |
 
 O webhook continua só em `127.0.0.1:8787` no host: o túnel (cloudflared ou
 Tailscale Funnel) não muda.
@@ -508,13 +537,13 @@ Tailscale Funnel) não muda.
 **No `.env`**, além do que já tinha:
 
 ```
-CURADOR_DIR=/home/controlador/curador-noturno/dados   # pasta do curador.db
-PUID=1000        # id -u do dono de dados/ e do banco do curador
+PUID=1000        # id -u do dono de dados/
 PGID=1000        # id -g
+CURADOR_DB=      # vazio: notícias desligadas
 ```
 
-`CURADOR_DB`, `WEBHOOK_HOST` e o fuso (`America/Sao_Paulo`) o compose já
-ajusta para dentro do container.
+`WEBHOOK_HOST` e o fuso (`America/Sao_Paulo`) o compose já ajusta para
+dentro do container.
 
 **Subir:**
 
@@ -539,8 +568,9 @@ antigos gravados no banco são achados na pasta nova):
 ```bash
 sudo systemctl disable --now postador-servico.service postador-ciclo.timer
 cd ~/postador && git pull
-nano .env                             # CURADOR_DIR, PUID, PGID
+nano .env                             # PUID, PGID, CURADOR_DB vazio
 docker compose up -d --build
+docker compose exec postador python -m postador.cli agenda   # o calendário que já estava na fila
 ```
 
 Se o ciclo de hoje já tinha rodado pelo timer, ele roda de novo ao subir
@@ -592,7 +622,7 @@ Todos como `python3 -m postador.cli <comando>`, dentro da pasta do projeto.
 | `disparar [--limite N]` | Módulo 2: cria tarefas na Manus (`--limite` ignora os tetos; calendário vencido primeiro) |
 | `recolher` | captura o que ficou pronto e entrega no Telegram |
 | `entregar` | reenvia ao Telegram o que foi capturado e não chegou |
-| `ciclo` | calendário + ingerir + recolher + disparar + entregar (o que o timer chama) |
+| `ciclo` | (notícias, se ligadas) + recolher + disparar o calendário + entregar (o que o timer/`CICLO_HORARIO` chama) |
 | `servir [--sem-webhook]` | serviço contínuo: webhook + bot + polling |
 | `webhook` / `bot` | só uma das partes, para depurar |
 | `checar-api` | confere Manus, Telegram e o banco do curador |
@@ -619,13 +649,13 @@ Todos como `python3 -m postador.cli <comando>`, dentro da pasta do projeto.
 | `MANUS_WEBHOOK_SECRET` | — | segredo aleatório no caminho do webhook |
 | `MANUS_WEBHOOK_URL` | — | URL pública completa registrada na Manus; vazio = só polling |
 | `WEBHOOK_HOST` / `WEBHOOK_PORTA` | `127.0.0.1` / `8787` | onde o `servir` escuta |
-| `CURADOR_DB` | — | banco do curador-noturno; vazio = só JSONL/`adicionar` |
+| `CURADOR_DB` | — | banco do curador-noturno; só usado com `noticias: true` |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | bot e chat da revisão |
 | `TELEGRAM_IMAGEM_COMO` | `documento` | `documento` (qualidade original) ou `foto` (comprimida) |
 | `TELEGRAM_LONG_POLL` | `25` | segundos do long polling do bot |
 | `MANUTENCAO_MIN` | `15` | intervalo do polling de segurança |
 | `CICLO_HORARIO` | vazio (`07:15` no container) | HH:MM em que o `servir` roda o ciclo diário sozinho; vazio = o ciclo fica com o timer do systemd |
-| `CURADOR_DIR` / `PUID` / `PGID` | — / `1000` / `1000` | só no container: pasta do banco do curador e dono dos arquivos |
+| `PUID` / `PGID` | `1000` / `1000` | só no container: dono dos arquivos de `dados/` |
 | `EDICAO_POLL_MIN` | `2` | intervalo do polling das edições de imagem em andamento (só consulta a Manus se houver alguma) |
 | `PUBLICADOR` | `humano` | `humano` (Fase 1) ou `graph_api` (Fase 2, ainda stub) |
 
@@ -647,6 +677,7 @@ vale por cima do padrão, chave a chave (o que faltar nela vem do padrão) —
 | `n_hashtags` | quantidade de hashtags (teto: 30) |
 | `descricao_template` | identidade visual descrita em texto: cores, fontes, assinatura |
 | `locale` | idioma da saída na Manus; vazio = padrão da conta |
+| `noticias` | `false` (padrão): só o calendário; `true`: o ciclo também ingere e posta notícias do curador |
 | `posts_por_dia` | teto de notícias disparadas por dia, contado desde a meia-noite (disparos manuais também contam) — controla o gasto de crédito |
 | `noticias_por_semana` | teto de notícias por semana (desde segunda); apague para não ter |
 | `calendario.antecedencia_dias` | quantos dias antes da data o post do calendário vai para a Manus |

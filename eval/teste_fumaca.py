@@ -935,6 +935,19 @@ def edicao_de_imagem(con, marca, tmp):
         msg(f"/imagem {id_car[:8]} 9 teste")
         checar("não existe o slide 9" in ultima(), "/imagem <id> com slide inexistente é recusado")
 
+        # /editar <id> <alvo>, <pedido>: o pedido vai para a Manus como foi escrito
+        pedido_livre = "quero que o texto fique ao centro da imagem e fiquem dentro da borda da imagem"
+        msg(f"/editar {id_car[:8]} todas as imagens, {pedido_livre}")
+        texto, kw = criadas[-1]
+        checar(len(kw["arquivos"]) == 3 and f"PEDIDO: {pedido_livre}" in texto
+               and "Pedido na Manus" in ultima(),
+               "/editar <id> todas as imagens, pedido -> Manus com as 3 e o pedido como escrito")
+        checar(revisao._slides_do_comando("imagem 2, troque o fundo") == ([2], "troque o fundo")
+               and revisao._slides_do_comando("slides 1 e 3: mais contraste") == ([1, 3], "mais contraste")
+               and revisao._slides_do_comando("texto maior") == (None, "texto maior"),
+               "alvo em linguagem natural: imagem 2 / slides 1 e 3 / sem alvo = todas")
+        fila.falhar_edicao(con, fila.edicao_em_andamento(con, id_car)["id"], "teste")
+
         # imagem avulsa: foto com o pedido na legenda
         foto = tmp / "minha.jpg"
         foto.write_bytes(png(800, 800))

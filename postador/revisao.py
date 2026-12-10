@@ -481,6 +481,19 @@ _ALVO_SO_NUMEROS = re.compile(r"^(\d+(?:\s*,\s*\d+)*)\s+")
 _ALVO_UMA = re.compile(r"^(?:n?a\s+)?(?:imagem|foto|arte|capa)" + r"\s*[,:;\-–—]\s*", re.I)
 
 
+def _alvo_editar(alvo: str) -> list[int] | None | bool:
+    """O que vem antes da vírgula no /editar: `todas` -> None (todas),
+    `1` / `2 e 4` / `imagem 3` -> as posições, outra coisa -> False."""
+    alvo = re.sub(r"^(?:a|as|o|os)\s+", "", alvo.strip().lower())
+    alvo = re.sub(r"^(?:image[mn]s?|fotos?|artes?|slides?)\s*", "", alvo)
+    if alvo in ("todas", "todos", "tudo", "todas as imagens", "todos os slides"):
+        return None
+    numeros = re.findall(r"\d+", alvo)
+    if numeros and not re.sub(r"[\d\se+;/]", "", alvo):
+        return [int(n) for n in numeros]
+    return False
+
+
 def _slides_do_comando(texto: str) -> tuple[list[int] | None, str]:
     """Separa o alvo do pedido, em linguagem natural. Aceita `todas as
     imagens, pedido`, `imagem 2, pedido`, `slides 2 e 4: pedido`, `2,4
@@ -717,9 +730,17 @@ def _comando_editar(con, texto: str, marca: dict) -> None:
         return
     campo = partes[2].lower()
     if campo not in fila.COLUNAS_EDITAVEIS:
-        # Não é campo do calendário: é um pedido de edição da imagem.
-        slides, pedido = _slides_do_comando(texto.split(None, 2)[2])
-        _editar_imagem(con, marca, post, pedido, slides)
+        # Não é campo do calendário: é edição da imagem, no formato fixo
+        # `<alvo>, <prompt>` — a primeira vírgula separa os dois.
+        alvo, virgula, pedido = texto.split(None, 2)[2].partition(",")
+        slides = _alvo_editar(alvo)
+        if not virgula or not pedido.strip() or slides is False:
+            avisar("Uso para a imagem: /editar <id> <imagem>, <prompt>\n"
+                   "imagem: 1, 2... (ou 2 e 4) ou todas\n"
+                   "Ex.: /editar 47a346a5 1, deixe o texto no centro\n"
+                   "     /editar 47a346a5 todas, deixe o texto dentro da borda")
+            return
+        _editar_imagem(con, marca, post, pedido.strip(), slides)
         return
     try:
         novo = calendario.editar(con, post, campo, partes[3] if len(partes) > 3 else "")
@@ -804,7 +825,7 @@ AJUDA = """\
 /post formato | tema | gancho [| data] [| fatos: ...] — um post
 /ver <id> — tudo de um post
 /editar <id> <campo> <valor> — campos: data, tema, gancho, fatos, formato, pilar
-/editar <id> todas as imagens, <pedido> — muda a arte (ou "imagem 2, <pedido>")
+/editar <id> <1, 2... ou todas>, <prompt> — muda a arte pela Manus
 /cancelar <id> · /reativar <id>
 
 🖼 Revisão

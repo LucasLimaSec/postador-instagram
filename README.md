@@ -222,8 +222,8 @@ Atalhos:
 |---|---|
 | responder a **um slide do álbum** com `/imagem pedido` | só aquele slide |
 | responder à legenda (ou outra mensagem do post) com `/imagem pedido` | todas |
-| `/editar <id> todas as imagens, pedido` | todas (o pedido vai para a Manus como você escreveu) |
-| `/editar <id> imagem 2, pedido` (ou `slides 2 e 4: pedido`) | só as imagens indicadas |
+| `/editar <id> todas, prompt` | todas (tudo depois da 1ª vírgula vai para a Manus como você escreveu) |
+| `/editar <id> 2, prompt` (ou `2 e 4, prompt`) | só as imagens indicadas |
 | `/imagem <id> [2 ou 2,4 ou todas] pedido` | o que você indicar |
 | mandar uma **foto** ao bot com o pedido na legenda | a foto (imagem avulsa) |
 | responder à imagem avulsa editada com outro pedido | ajusta de novo |
@@ -280,7 +280,7 @@ Sem data, vai para a Manus na hora (sob demanda).
 | `/agenda` | próximos posts: data, formato, situação e id |
 | `/ver <id>` | tudo de um post (tema, gancho, fatos, legenda) |
 | `/editar <id> <campo> <valor>` | troca `data`, `tema`, `gancho`, `fatos`, `formato` ou `pilar` |
-| `/editar <id> <quais imagens>, <pedido>` | post em revisão: pede à Manus a mudança na arte (veja [Editar a imagem](#editar-a-imagem-por-pedido)) |
+| `/editar <id> <imagem>, <prompt>` | post em revisão: pede à Manus a mudança na arte (veja [Editar a imagem](#editar-a-imagem-por-pedido)) |
 | `/cancelar <id>` | tira do calendário (vira `descartada`; nada é apagado) |
 | `/reativar <id>` | desfaz o cancelamento |
 

@@ -155,9 +155,10 @@ USO_EDITAR = (
     "campos: data, tema, gancho, fatos, formato, pilar\n"
     "Ex.: /editar 1a2b3c4d data 12/01\n"
     "     /editar 1a2b3c4d gancho Senha forte não precisa ser difícil.\n\n"
-    "Arte (post em revisão): /editar <id> <quais imagens>, <pedido>\n"
-    "Ex.: /editar 1a2b3c4d todas as imagens, texto no centro e dentro da borda\n"
-    "     /editar 1a2b3c4d imagem 2, troque o fundo por azul-escuro\n"
+    "Arte (post em revisão): /editar <id> <imagem>, <prompt>\n"
+    "imagem: 1, 2... (ou 2 e 4) ou todas; a vírgula separa do prompt\n"
+    "Ex.: /editar 1a2b3c4d todas, texto no centro e dentro da borda\n"
+    "     /editar 1a2b3c4d 2, troque o fundo por azul-escuro\n"
     "O id são os 8 caracteres que aparecem na /agenda."
 )
 

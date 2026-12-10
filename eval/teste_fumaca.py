@@ -936,17 +936,24 @@ def edicao_de_imagem(con, marca, tmp):
         checar("não existe o slide 9" in ultima(), "/imagem <id> com slide inexistente é recusado")
 
         # /editar <id> <alvo>, <pedido>: o pedido vai para a Manus como foi escrito
-        pedido_livre = "quero que o texto fique ao centro da imagem e fiquem dentro da borda da imagem"
-        msg(f"/editar {id_car[:8]} todas as imagens, {pedido_livre}")
+        pedido_livre = "quero que o texto fique ao centro, dentro da borda da imagem"
+        n = len(criadas)
+        msg(f"/editar {id_car[:8]} texto no centro")
+        checar(len(criadas) == n and "/editar <id> <imagem>, <prompt>" in ultima(),
+               "/editar sem a vírgula: mostra o formato e não gasta crédito")
+        msg(f"/editar {id_car[:8]} todas, {pedido_livre}")
         texto, kw = criadas[-1]
         checar(len(kw["arquivos"]) == 3 and f"PEDIDO: {pedido_livre}" in texto
                and "Pedido na Manus" in ultima(),
-               "/editar <id> todas as imagens, pedido -> Manus com as 3 e o pedido como escrito")
-        checar(revisao._slides_do_comando("imagem 2, troque o fundo") == ([2], "troque o fundo")
-               and revisao._slides_do_comando("slides 1 e 3: mais contraste") == ([1, 3], "mais contraste")
-               and revisao._slides_do_comando("texto maior") == (None, "texto maior"),
-               "alvo em linguagem natural: imagem 2 / slides 1 e 3 / sem alvo = todas")
+               "/editar <id> todas, prompt -> as 3 imagens e o prompt inteiro (com a vírgula dele)")
         fila.falhar_edicao(con, fila.edicao_em_andamento(con, id_car)["id"], "teste")
+        msg(f"/editar {id_car[:8]} 1, fundo azul")
+        checar(criadas[-1][1]["arquivos"] == [final[0]] and "PEDIDO: fundo azul" in criadas[-1][0],
+               "/editar <id> 1, prompt -> só a imagem 1")
+        fila.falhar_edicao(con, fila.edicao_em_andamento(con, id_car)["id"], "teste")
+        checar(revisao._alvo_editar("2 e 3") == [2, 3] and revisao._alvo_editar("imagem 2") == [2]
+               and revisao._alvo_editar("Todas") is None and revisao._alvo_editar("bla") is False,
+               "alvo antes da vírgula: 2 e 3 / imagem 2 / todas / inválido")
 
         # imagem avulsa: foto com o pedido na legenda
         foto = tmp / "minha.jpg"

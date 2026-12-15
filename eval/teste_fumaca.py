@@ -935,6 +935,26 @@ def edicao_de_imagem(con, marca, tmp):
         msg(f"/imagem {id_car[:8]} 9 teste")
         checar("não existe o slide 9" in ultima(), "/imagem <id> com slide inexistente é recusado")
 
+        # /editar <id> <alvo>, <pedido>: o pedido vai para a Manus como foi escrito
+        pedido_livre = "quero que o texto fique ao centro, dentro da borda da imagem"
+        n = len(criadas)
+        msg(f"/editar {id_car[:8]} texto no centro")
+        checar(len(criadas) == n and "/editar <id> <imagem>, <prompt>" in ultima(),
+               "/editar sem a vírgula: mostra o formato e não gasta crédito")
+        msg(f"/editar {id_car[:8]} todas, {pedido_livre}")
+        texto, kw = criadas[-1]
+        checar(len(kw["arquivos"]) == 3 and f"PEDIDO: {pedido_livre}" in texto
+               and "Pedido na Manus" in ultima(),
+               "/editar <id> todas, prompt -> as 3 imagens e o prompt inteiro (com a vírgula dele)")
+        fila.falhar_edicao(con, fila.edicao_em_andamento(con, id_car)["id"], "teste")
+        msg(f"/editar {id_car[:8]} 1, fundo azul")
+        checar(criadas[-1][1]["arquivos"] == [final[0]] and "PEDIDO: fundo azul" in criadas[-1][0],
+               "/editar <id> 1, prompt -> só a imagem 1")
+        fila.falhar_edicao(con, fila.edicao_em_andamento(con, id_car)["id"], "teste")
+        checar(revisao._alvo_editar("2 e 3") == [2, 3] and revisao._alvo_editar("imagem 2") == [2]
+               and revisao._alvo_editar("Todas") is None and revisao._alvo_editar("bla") is False,
+               "alvo antes da vírgula: 2 e 3 / imagem 2 / todas / inválido")
+
         # imagem avulsa: foto com o pedido na legenda
         foto = tmp / "minha.jpg"
         foto.write_bytes(png(800, 800))

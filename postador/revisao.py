@@ -22,6 +22,7 @@ O bot só obedece ao chat configurado em TELEGRAM_CHAT_ID.
 """
 
 import json
+import re
 import os
 import threading
 from datetime import date, datetime
@@ -469,14 +470,45 @@ def _foto_da_mensagem(msg: dict) -> tuple[str, str] | None:
     return None
 
 
+_SEP = r"\s*[,:;\-–—]?\s*"
+_ALVO_TODAS = re.compile(
+    r"^(?:em\s+|n?as\s+)?(?:todas|todos|tudo)(?:\s+(?:as|os)?\s*(?:imagens|fotos|artes|slides|capas))?"
+    + _SEP, re.I)
+_ALVO_NUMEROS = re.compile(
+    r"^(?:s[oó]\s+)?(?:(?:n?a|n?o|n?as|n?os)\s+)?(?:image[mn]s?|fotos?|artes?|slides?)\s+"
+    r"(\d+(?:\s*(?:,|e)\s*\d+)*)" + _SEP, re.I)
+_ALVO_SO_NUMEROS = re.compile(r"^(\d+(?:\s*,\s*\d+)*)\s+")
+_ALVO_UMA = re.compile(r"^(?:n?a\s+)?(?:imagem|foto|arte|capa)" + r"\s*[,:;\-–—]\s*", re.I)
+
+
+def _alvo_editar(alvo: str) -> list[int] | None | bool:
+    """O que vem antes da vírgula no /editar: `todas` -> None (todas),
+    `1` / `2 e 4` / `imagem 3` -> as posições, outra coisa -> False."""
+    alvo = re.sub(r"^(?:a|as|o|os)\s+", "", alvo.strip().lower())
+    alvo = re.sub(r"^(?:image[mn]s?|fotos?|artes?|slides?)\s*", "", alvo)
+    if alvo in ("todas", "todos", "tudo", "todas as imagens", "todos os slides"):
+        return None
+    numeros = re.findall(r"\d+", alvo)
+    if numeros and not re.sub(r"[\d\se+;/]", "", alvo):
+        return [int(n) for n in numeros]
+    return False
+
+
 def _slides_do_comando(texto: str) -> tuple[list[int] | None, str]:
-    """`2 pedido`, `2,4 pedido`, `todas pedido` ou só `pedido`."""
-    primeiro, _, resto = texto.partition(" ")
-    if primeiro.lower() in ("todas", "todos"):
-        return None, resto.strip()
-    partes = primeiro.split(",")
-    if all(p.isdigit() for p in partes) and resto.strip():
-        return [int(p) for p in partes], resto.strip()
+    """Separa o alvo do pedido, em linguagem natural. Aceita `todas as
+    imagens, pedido`, `imagem 2, pedido`, `slides 2 e 4: pedido`, `2,4
+    pedido`, `todas pedido` ou só `pedido` (= todas). None = todas."""
+    texto = texto.strip()
+    m = _ALVO_TODAS.match(texto)
+    if m and texto[m.end():].strip():
+        return None, texto[m.end():].strip()
+    for rx in (_ALVO_NUMEROS, _ALVO_SO_NUMEROS):
+        m = rx.match(texto)
+        if m and texto[m.end():].strip():
+            return [int(n) for n in re.findall(r"\d+", m.group(1))], texto[m.end():].strip()
+    m = _ALVO_UMA.match(texto)
+    if m and texto[m.end():].strip():
+        return None, texto[m.end():].strip()
     return None, texto
 
 
@@ -685,7 +717,9 @@ def _post_do_comando(con, ident: str):
 
 
 def _comando_editar(con, texto: str, marca: dict) -> None:
-    """/editar <id> <campo> <valor>"""
+    """/editar <id> <campo> <valor> — campo do calendário; ou
+    /editar <id> <alvo>, <pedido> — pedido livre de edição da arte, que vai
+    para a Manus como você escreveu (ex.: `todas as imagens, texto no centro`)."""
     from . import calendario
     partes = texto.split(None, 3)
     if len(partes) < 3:
@@ -695,6 +729,19 @@ def _comando_editar(con, texto: str, marca: dict) -> None:
     if not post:
         return
     campo = partes[2].lower()
+    if campo not in fila.COLUNAS_EDITAVEIS:
+        # Não é campo do calendário: é edição da imagem, no formato fixo
+        # `<alvo>, <prompt>` — a primeira vírgula separa os dois.
+        alvo, virgula, pedido = texto.split(None, 2)[2].partition(",")
+        slides = _alvo_editar(alvo)
+        if not virgula or not pedido.strip() or slides is False:
+            avisar("Uso para a imagem: /editar <id> <imagem>, <prompt>\n"
+                   "imagem: 1, 2... (ou 2 e 4) ou todas\n"
+                   "Ex.: /editar 47a346a5 1, deixe o texto no centro\n"
+                   "     /editar 47a346a5 todas, deixe o texto dentro da borda")
+            return
+        _editar_imagem(con, marca, post, pedido.strip(), slides)
+        return
     try:
         novo = calendario.editar(con, post, campo, partes[3] if len(partes) > 3 else "")
     except calendario.ErroCalendario as e:
@@ -778,6 +825,7 @@ AJUDA = """\
 /post formato | tema | gancho [| data] [| fatos: ...] — um post
 /ver <id> — tudo de um post
 /editar <id> <campo> <valor> — campos: data, tema, gancho, fatos, formato, pilar
+/editar <id> <1, 2... ou todas>, <prompt> — muda a arte pela Manus
 /cancelar <id> · /reativar <id>
 
 🖼 Revisão

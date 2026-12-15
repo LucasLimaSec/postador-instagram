@@ -1,6 +1,6 @@
 # Postador
 
-Como funciona, decisões de design e onde diverge do plano original: `README.md`.
+Como funciona, decisões de design e onde diverge do plano original: `README.pt-BR.md` (guia completo; `README.md` é a visão geral em inglês).
 
 - Python 3.10+, roda no I5 do homelab (192.168.10.10) ao lado do curador-noturno, em container
   (`docker-compose.yml`: `servir` com o ciclo diário em `CICLO_HORARIO`); systemd ainda é alternativa.
